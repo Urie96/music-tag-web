@@ -57,6 +57,18 @@ export const coverUrl = (path: string, size: 'thumb' | 'full' = 'thumb', v?: str
   return `/api/v1/cover?${usp.toString()}`
 }
 
+/* §3.19 试听：原始字节 + Range，后端不转码 */
+export const streamUrl = (path: string) => {
+  const usp = new URLSearchParams({ path })
+  return `/api/v1/stream?${usp.toString()}`
+}
+
+/** 浏览器原生能解的容器（ape/wv/mpc/dsf/dff 放不了，见 docs/api.md §3.19） */
+export const PLAYABLE_EXTS = ['flac', 'mp3', 'm4a', 'mp4', 'ogg', 'opus', 'wav'] as const
+
+export const isPlayable = (ext: string | null | undefined) =>
+  !!ext && (PLAYABLE_EXTS as readonly string[]).includes(ext.toLowerCase())
+
 /* §3.7 / §3.8 */
 export const uploadCover = (file: File, format: 'jpeg' | 'png' | 'keep' = 'jpeg', maxEdge = 2048) => {
   const form = new FormData()

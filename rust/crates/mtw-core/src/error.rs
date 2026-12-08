@@ -53,6 +53,8 @@ pub enum CoreError {
     RenameConflict,
     #[error("磁盘空间不足")]
     NoSpace,
+    #[error("Range 请求无法满足")]
+    RangeNotSatisfiable,
     #[error("IO 错误: {0}")]
     Io(#[from] std::io::Error),
     #[error("内部错误: {0}")]
@@ -82,6 +84,7 @@ impl CoreError {
             TagWrite(_) => (422, "TAG_WRITE_FAILED"),
             RenameConflict => (409, "RENAME_CONFLICT"),
             NoSpace => (507, "NO_SPACE"),
+            RangeNotSatisfiable => (416, "RANGE_NOT_SATISFIABLE"),
             Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 (403, "PERMISSION_DENIED")
             }

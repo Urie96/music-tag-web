@@ -1,4 +1,4 @@
-# web/AGENTS.md
+# web2/AGENTS.md
 
 本目录是 `music-tag-web` 前端（Vue 3 + Vite + TS）。
 
@@ -20,6 +20,8 @@
 - **封面用 URL**（`cover.thumb_url` 直接进 `<img>`），前端不持有 base64。
 - **能力表读 `/meta`**：扩展名、音源、限制都不硬编码（§11-D18）。
 - **错误按 `error.code` 分支**，不解析 `message`（§1.4）。
+- **试听走 `GET /stream`**（原始字节 + `Range`），前端不做解码/转码；`ape/wv/mpc/dsf/dff` 浏览器放不了，
+  只提示不隐藏文件（§3.19 / D29）。
 - **路径一律相对 `library_root`** 且以 `/` 开头，响应里不会有宿主机绝对路径（§1.2）。
 
 ## 本机

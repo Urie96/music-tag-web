@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 
+import AudioPlayer from '@/components/AudioPlayer.vue'
 import CoverPicker from '@/components/CoverPicker.vue'
 import TagForm from '@/components/TagForm.vue'
 import LookupPanel from '@/components/LookupPanel.vue'
-import { deleteCover } from '@/api/endpoints'
+import { deleteCover, isPlayable, streamUrl } from '@/api/endpoints'
 import { useTags, useWriteTags } from '@/queries'
 import { ApiError } from '@/api/client'
 import type { Candidate, CoverRef, TagsWriteRequest, TagsWriteResult } from '@/api/types'
@@ -104,6 +105,9 @@ const errorText = computed(() => {
 })
 
 const writable = computed(() => info.value?.capabilities.writable !== false)
+
+/** 浏览器能不能解这个容器（ape/wv/mpc/dsf/dff 放不了，§3.19） */
+const playable = computed(() => isPlayable(info.value?.filename.split('.').pop()))
 
 function preview() {
   write.mutate(buildBody(true), {
@@ -218,6 +222,12 @@ const lyricStats = computed(() => {
       </div>
 
       <template v-else-if="tags">
+        <!-- 试听：原始字节 + Range，后端不转码（docs/api.md §3.19） -->
+        <AudioPlayer v-if="playable" :key="`player-${path}`" :src="streamUrl(path)" />
+        <p v-else class="rounded border border-zinc-800 bg-zinc-900/40 p-2 text-[11px] text-zinc-600">
+          .{{ info?.filename.split('.').pop() }} 浏览器无法试听（容器不支持），只能编辑标签。
+        </p>
+
         <p
           v-if="!writable"
           class="rounded border border-amber-900/60 bg-amber-950/30 p-2 text-[11px] text-amber-300"

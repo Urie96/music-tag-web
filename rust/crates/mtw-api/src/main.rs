@@ -3,11 +3,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Multipart, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use tokio::io::{AsyncSeekExt, AsyncReadExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -33,6 +35,7 @@ fn router(state: Shared) -> Router {
         .route("/api/v1/fs/list", get(list))
         .route("/api/v1/tags", get(get_tags).put(put_tags))
         .route("/api/v1/cover", get(get_cover))
+        .route("/api/v1/stream", get(stream_audio))
         .route("/api/v1/covers", post(post_cover))
         .route("/api/v1/covers/{id}", get(get_uploaded_cover).delete(delete_cover))
         // 尚未实现（保持契约可见）
@@ -1020,6 +1023,220 @@ async fn get_cover(
         .into_response()
 }
 
+// ---------------- GET /stream ----------------
+
+#[derive(Deserialize)]
+struct StreamQuery {
+    path: String,
+}
+
+/// Range 只支持单区间（浏览器/播放器的实际行为）。
+#[derive(Debug, PartialEq, Eq)]
+enum RangeSpec {
+    /// 无 Range 头（或单位不是 bytes）→ 整段
+    Full,
+    /// 闭区间 [start, end]
+    Partial { start: u64, end: u64 },
+    /// 越界/格式非法 → 416
+    Unsatisfiable,
+}
+
+fn parse_range(header: Option<&str>, total: u64) -> RangeSpec {
+    let Some(raw) = header else {
+        return RangeSpec::Full;
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        // 其它单位（如 items=）不认识，按整段返回
+        return RangeSpec::Full;
+    };
+    let Some(first) = spec.split(',').next().map(str::trim) else {
+        return RangeSpec::Unsatisfiable;
+    };
+    let Some((start_part, end_part)) = first.split_once('-') else {
+        return RangeSpec::Unsatisfiable;
+    };
+
+    // "bytes=-500"：最后 500 字节
+    if start_part.is_empty() {
+        let Ok(suffix) = end_part.parse::<u64>() else {
+            return RangeSpec::Unsatisfiable;
+        };
+        if suffix == 0 || total == 0 {
+            return RangeSpec::Unsatisfiable;
+        }
+        return RangeSpec::Partial {
+            start: total.saturating_sub(suffix),
+            end: total - 1,
+        };
+    }
+
+    let Ok(start) = start_part.parse::<u64>() else {
+        return RangeSpec::Unsatisfiable;
+    };
+    if start >= total {
+        return RangeSpec::Unsatisfiable;
+    }
+    let end = if end_part.is_empty() {
+        total - 1
+    } else {
+        match end_part.parse::<u64>() {
+            Ok(v) => v.min(total - 1),
+            Err(_) => return RangeSpec::Unsatisfiable,
+        }
+    };
+    if end < start {
+        return RangeSpec::Unsatisfiable;
+    }
+    RangeSpec::Partial { start, end }
+}
+
+/// 容器 → MIME。dsf/dff/ape/wv/mpc 浏览器解不了，但接口照样把原始字节吐出来
+/// （播放器在客户端，服务端不判断能不能播）。
+fn audio_mime(ext: &str) -> &'static str {
+    match ext {
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" => "audio/mp4",
+        "wav" => "audio/wav",
+        "aiff" | "aif" => "audio/aiff",
+        "ogg" | "opus" => "audio/ogg",
+        "ape" => "audio/x-ape",
+        "wv" => "audio/x-wavpack",
+        "mpc" => "audio/x-musepack",
+        "dsf" => "audio/x-dsf",
+        "dff" => "audio/x-dff",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `GET /api/v1/stream?path=`：原样吐文件字节，支持 `Range` 以便 seek，**不转码**（§3.19）。
+async fn stream_audio(
+    State(st): State<Shared>,
+    Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let abs = match st.lib.resolve_existing(&q.path) {
+        Ok(p) => p,
+        Err(e) => return fail(e, Some(q.path)),
+    };
+    if abs.is_dir() {
+        return fail(CoreError::PathNotDir, Some(q.path));
+    }
+
+    let ext = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !mtw_core::ALLOW_EXT.contains(&ext.as_str()) {
+        return fail(CoreError::UnsupportedFormat, Some(q.path));
+    }
+
+    let meta = match tokio::fs::metadata(&abs).await {
+        Ok(m) => m,
+        Err(e) => return fail(CoreError::Io(e), Some(q.path)),
+    };
+    let total = meta.len();
+    let mime = audio_mime(&ext);
+    let last_modified = meta.modified().ok().map(|t| {
+        // RFC 7231 IMF-fixdate
+        httpdate_of(t)
+    });
+
+    let spec = parse_range(
+        headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok()),
+        total,
+    );
+
+    let (status, start, len) = match spec {
+        RangeSpec::Full => (StatusCode::OK, 0, total),
+        RangeSpec::Partial { start, end } => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+        RangeSpec::Unsatisfiable => {
+            let mut resp = fail(CoreError::RangeNotSatisfiable, Some(q.path));
+            resp.headers_mut().insert(
+                header::CONTENT_RANGE,
+                format!("bytes */{total}")
+                    .parse()
+                    .expect("content-range 由数字拼成"),
+            );
+            return resp;
+        }
+    };
+
+    let mut file = match tokio::fs::File::open(&abs).await {
+        Ok(f) => f,
+        Err(e) => return fail(CoreError::Io(e), Some(q.path)),
+    };
+    if start > 0 {
+        if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+            return fail(CoreError::Io(e), Some(q.path));
+        }
+    }
+
+    // 流式：64 KiB 一块，不把整个文件读进内存（DSF 动辄几百 MB）
+    let reader = file.take(len);
+    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
+        reader,
+        64 * 1024,
+    ));
+
+    let mut resp = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .body(body)
+        .expect("响应头都是常量");
+    if let Some(lm) = last_modified {
+        if let Ok(v) = lm.parse() {
+            resp.headers_mut().insert(header::LAST_MODIFIED, v);
+        }
+    }
+    if status == StatusCode::PARTIAL_CONTENT {
+        resp.headers_mut().insert(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{total}", start + len - 1)
+                .parse()
+                .expect("content-range 由数字拼成"),
+        );
+    }
+    resp
+}
+
+/// 极简 IMF-fixdate 格式化（避免为了一行头引入 httpdate 依赖）。
+fn httpdate_of(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (h, m, s) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    // 1970-01-01 是周四
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days.rem_euclid(7)) as usize];
+    let (y, mo, d) = civil_from_days(days);
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(mo - 1) as usize];
+    format!("{weekday}, {d:02} {month} {y} {h:02}:{m:02}:{s:02} GMT")
+}
+
+/// Howard Hinnant 的 days → civil date。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn image_mime(bytes: &[u8]) -> &'static str {
     match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => "image/png",
@@ -1262,4 +1479,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("listening on http://{bind}");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audio_mime, civil_from_days, parse_range, RangeSpec};
+
+    fn p(header: &str, total: u64) -> RangeSpec {
+        parse_range(Some(header), total)
+    }
+
+    #[test]
+    fn range_full_and_partial() {
+        assert_eq!(parse_range(None, 1000), RangeSpec::Full);
+        assert_eq!(p("bytes=0-99", 1000), RangeSpec::Partial { start: 0, end: 99 });
+        assert_eq!(p("bytes=100-", 1000), RangeSpec::Partial { start: 100, end: 999 });
+        assert_eq!(p("bytes=-100", 1000), RangeSpec::Partial { start: 900, end: 999 });
+        // 末尾越界按文件长度截断
+        assert_eq!(p("bytes=990-5000", 1000), RangeSpec::Partial { start: 990, end: 999 });
+        // 多区间只取第一个（浏览器行为）
+        assert_eq!(p("bytes=0-9,20-29", 1000), RangeSpec::Partial { start: 0, end: 9 });
+    }
+
+    #[test]
+    fn range_unsatisfiable_and_ignored() {
+        assert_eq!(p("bytes=1000-", 1000), RangeSpec::Unsatisfiable);
+        assert_eq!(p("bytes=200-100", 1000), RangeSpec::Unsatisfiable);
+        assert_eq!(p("bytes=abc", 1000), RangeSpec::Unsatisfiable);
+        assert_eq!(p("bytes=-0", 1000), RangeSpec::Unsatisfiable);
+        assert_eq!(p("bytes=0-", 0), RangeSpec::Unsatisfiable);
+        // 非 bytes 单位：当没写 Range 处理
+        assert_eq!(p("items=0-1", 1000), RangeSpec::Full);
+        assert_eq!(p("garbage", 1000), RangeSpec::Full);
+    }
+
+    #[test]
+    fn mime_by_container() {
+        assert_eq!(audio_mime("flac"), "audio/flac");
+        assert_eq!(audio_mime("mp3"), "audio/mpeg");
+        assert_eq!(audio_mime("m4a"), "audio/mp4");
+        assert_eq!(audio_mime("opus"), "audio/ogg");
+        assert_eq!(audio_mime("dsf"), "audio/x-dsf");
+        assert_eq!(audio_mime("weird"), "application/octet-stream");
+    }
+
+    #[test]
+    fn dates_format_as_imf_fixdate() {
+        // 2024-05-01T12:00:00Z
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_714_564_800);
+        assert_eq!(super::httpdate_of(t), "Wed, 01 May 2024 12:00:00 GMT");
+        assert_eq!(civil_from_days(19_844), (2024, 5, 1));
+    }
 }

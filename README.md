@@ -21,6 +21,7 @@ web/              前端：Vue 3 + Vite + TS + Tailwind + reka-ui + TanStack Que
 - 异步作业：批量写标签 / 批量刮削，SSE 推进度，可取消，失败明细可筛
 - 整理文件夹：按 1–3 级标签分组移动，默认 `dry_run` 预览，冲突不覆盖
 - 处理记录（SQLite 三张表），文件消失时标 `missing` 而不删数据
+- 试听：`GET /stream` 直出原始字节 + `Range` seek，**不转码**（ape/wv/mpc/dsf/dff 浏览器放不了，只给提示）
 
 **有意不做**：Subsonic API、用户/认证（交给前置代理）、MySQL、gzip、Docker、转码、
 CUE 切割、歌词翻译、wma/tta。理由见 `docs/api.md` §0.2、§11。
@@ -104,6 +105,7 @@ location /assets/ {
 ```
 
 前端与 API **同源**，所以后端不开 CORS、不开 gzip（`docs/api.md` §0.3、D13）。
+试听用的 `Range` 请求 nginx 默认透传；上面 `/api/` 的 `proxy_buffering off` 对 SSE 与音频流都有利。
 
 ### 3. 可选依赖
 

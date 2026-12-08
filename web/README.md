@@ -37,7 +37,7 @@ cd ../rust && MTW_LIBRARY_ROOT=/path/to/music MTW_DATA_DIR=/var/lib/mtw ./target
 
 ```nginx
 location / {
-  root /path/to/music-tag-web/web/dist;
+  root /path/to/music-tag-web/web2/dist;
   try_files $uri /index.html;
 }
 location /api/ {
@@ -61,7 +61,7 @@ src/
 │   ├── endpoints.ts   # 每个端点一个函数
 │   └── sse.ts         # /jobs/{id}/events 订阅
 ├── queries/           # TanStack Query hooks（meta / 目录列表）
-├── components/        # DirTree / FileList（虚拟滚动）/ EditPanel / TagForm
+├── components/        # DirTree / FileList（虚拟滚动）/ EditPanel / TagForm / AudioPlayer
 │                      # CoverPicker / LookupPanel / Modal / Batch·Autotag·TidyDialog
 ├── views/             # BrowseView / JobsView / RecordsView
 └── lib/format.ts      # 字节、时长、时间、相对路径工具
@@ -84,3 +84,4 @@ src/
 - [x] 整理 + 记录页（`POST /tidy` 预览 `moves` 后执行、`GET /records` 含 `missing` 标记）
 - [x] 未保存改动保护（切文件/切目录/关标签页都会拦一下）
 - [x] 列表封面缩略图（工具栏「封面」开关，默认关：每个文件一次 `/cover` 请求）
+- [x] 试听（`GET /stream` + Range；播放/暂停、拖动进度、±秒、音量、键盘空格/←→；不可播容器给提示）

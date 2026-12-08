@@ -846,6 +846,43 @@ data: {"state":"done","finished_at":"2024-05-01T12:05:00Z"}
 
 ---
 
+### 3.19 `GET /api/v1/stream`
+
+**把音频文件的原始字节当 HTTP 资源交付**，供前端试听。不转码、不重封装、不解码。
+
+| 参数 | 说明 |
+|---|---|
+| `path` | 音频文件路径（§1.2），必须是 `allow_ext` 内的扩展名 |
+
+响应头：
+
+| 头 | 说明 |
+|---|---|
+| `Content-Type` | 按扩展名给：`flac→audio/flac`、`mp3→audio/mpeg`、`m4a→audio/mp4`、`wav→audio/wav`、`aiff→audio/aiff`、`ogg/opus→audio/ogg`、`ape→audio/x-ape`、`wv→audio/x-wavpack`、`mpc→audio/x-musepack`、`dsf→audio/x-dsf`、`dff→audio/x-dff` |
+| `Accept-Ranges` | 恒为 `bytes` |
+| `Content-Length` | 整段时是文件大小，分片时是分片长度 |
+| `Content-Range` | 仅 `206`：`bytes <start>-<end>/<total>` |
+| `Last-Modified` | 文件 mtime（IMF-fixdate） |
+
+行为：
+
+- 无 `Range` 头 → `200` + 完整文件。
+- `Range: bytes=a-b` / `bytes=a-` / `bytes=-n` → `206` + 对应字节区间；末尾越界按文件长度截断；
+  多区间只取**第一个**（与浏览器/播放器实际行为一致）。
+- 越界或非法（`start >= size`、`a > b`、非数字）→ `416 RANGE_NOT_SATISFIABLE`，
+  带 `Content-Range: bytes */<total>`。
+- 非 `bytes` 单位的 `Range` 视为没写，返回 `200` 整段。
+- **流式输出**（64 KiB 分块），不把整个文件读进内存：DSF/DFF 动辄几百 MB。
+- `HEAD` 与 `GET` 同头，无 body。
+
+错误：`404 PATH_NOT_FOUND`、`400 PATH_INVALID`、`403 PATH_NOT_DIR`、`415 UNSUPPORTED_FORMAT`、
+`416 RANGE_NOT_SATISFIABLE`。
+
+> 浏览器只能解 mp3 / flac / m4a / ogg / opus / wav；ape / wv / mpc / dsf / dff 接口照样能吐字节，
+> 但前端会提示"该容器浏览器无法试听"。服务端不判断可播性，也不转码（§9、D29）。
+
+---
+
 ## 4. 变量模板
 
 用于 `patch` 里任何字符串字段，以及 `filename`（重命名）与 `rename_template`。
@@ -940,6 +977,7 @@ total = title_score + artist_score + album_score
 | 409 | `JOB_FINISHED` | 作业已结束，无法取消 |
 | 413 | `PAYLOAD_TOO_LARGE` | 请求体超限 |
 | 415 | `UNSUPPORTED_FORMAT` | 扩展名不在支持列表内 |
+| 416 | `RANGE_NOT_SATISFIABLE` | `Range` 请求越界或格式非法（`/stream`） |
 | 415 | `IMAGE_INVALID` | 图片解码失败 |
 | 422 | `TAG_WRITE_FAILED` | 写标签失败（容器不支持该字段、文件损坏等） |
 | 422 | `TAG_READ_FAILED` | 读标签失败（文件损坏） |
@@ -1075,6 +1113,7 @@ total = title_score + artist_score + album_score
 | `POST /api/tidy_folder/` | `POST /tidy` | 加 `dry_run`、`on_conflict` |
 | `POST /api/upload_image/` | `POST /covers` | 返回 id 而非 base64 |
 | `GET /api/record/` | `GET /records` | GET 不再删数据；按 path 索引 |
+| — | `GET /stream` | 新增：原始字节 + `Range`，供试听；不转码 |
 | `GET /api/active_queue/`、`/api/clear_celery/` | `GET /jobs`、`POST /jobs/{id}/cancel` | 换成显式作业模型 |
 | — | `GET /jobs/{id}/events`（SSE） | 新增，替代轮询 |
 | `GET /api/task1/`、`task2`、`full_scan_folder` | — | **删除**（索引链路随 Subsonic 一起移除） |
@@ -1085,7 +1124,8 @@ total = title_score + artist_score + album_score
 
 ## 9. 非目标（v1 不做，但预留）
 
-- 音频播放/预览（如需，加 `GET /api/v1/stream?path=`，用 `Accept-Ranges` 支持 seek；**不转码**）
+- ~~音频播放/预览~~ → **已实现**为 `GET /api/v1/stream`（§3.19），支持 `Range` seek，**仍然不转码**（D29）：
+  ape / wv / mpc / dsf / dff 在浏览器里放不了，这是容器格式的限制，不是缺功能
 - 转码、CUE 分轨
 - 繁简批量转换、批量文本替换、文件名拆解
 - 歌词翻译
@@ -1142,6 +1182,7 @@ total = title_score + artist_score + album_score
 | **D12** | 删除全部索引表与扫描链路 | `Track/Album/Artist/Genre/Folder/Attachment/Playlist/TrackFavorite` 仅被 Subsonic 与扫描任务使用（已核实），Subsonic 不做后整条链路无消费者 |
 | **D28** | 响应字段**不省略**：文档里出现的数组恒返回 `[]`、可空字段恒返回 `null` | 早期实现用 `skip_serializing_if` 省掉空数组/空值（如 `warnings`、`genre`、`JobItem.source`），前端按文档访问 `warnings.length` 直接抛异常，整个编辑面板渲染失败、UI 停在"读取标签…"上且没有任何错误提示。省下的是几十字节，代价是客户端要到处判 `undefined`，且一升级就静默崩。 |
 | **D27** | `TagPatch` 的清空信号：**缺省=不改，`null`/`""`/`[]`=清空**；纯空白串一并按清空处理 | 原文档把「缺省」和 `null` 写成同一个意思（都是不改），但这两个在 JSON 里是可区分的，后端实现也用 `null` 表示清空；且 `text()` 早期对 `""` 是先删 key 再写空串，读回来是 `Some("")` 而不是 `None`，等于「清空」清不干净。现统一为：只有缺省才是不改，`null` 和 `""`/`[]`/纯空白都删除该 tag。前端因此**必须省略未修改字段**，不能填 `null`——否则会静默清空用户标签。 |
+| **D29** | 试听走 `GET /stream` 直出原始字节 + `Range`，**不做转码** | 转码要引入 ffmpeg 子进程与"为每个请求省一份临时文件"的复杂度，而目的是**试听**而不是播放器产品：浏览器原生能解的（mp3/flac/m4a/ogg/opus/wav）足够覆盖常见场景；ape/wv/mpc/dsf/dff 转码后才可播，但那是"把无损再压一遍"的失真路径，用户真正的消费端是 Navidrome，不是浏览器。服务端只负责分片与头，判断可播性留给前端。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |

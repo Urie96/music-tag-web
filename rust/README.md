@@ -69,6 +69,7 @@ GET    /api/v1/fs/list?path=&sort=&order=&q=&include_unsupported=
 GET    /api/v1/tags?path=
 PUT    /api/v1/tags
 GET    /api/v1/cover?path=&size=thumb|full
+GET    /api/v1/stream?path=     试听：原始字节 + Range(206)，不转码
 POST   /api/v1/covers          (multipart: file)
 GET    /api/v1/covers/{id}
 DELETE /api/v1/covers/{id}
@@ -177,6 +178,14 @@ nix shell nixpkgs#chromaprint -c ./target/release/mtw      # 或设 MTW_FPCALC=/
 curl -X POST localhost:8080/api/v1/lookup/fingerprint -d '{"path":"/unknown/01.flac"}'
 # → {"duration_ms":40000,"results":[{"source":"acoustid","title":"...","score":95}]}
 ```
+
+## 试听
+
+`GET /api/v1/stream?path=` 原样吐文件字节，支持 `Range`（206 / 416）、`Accept-Ranges: bytes`、
+`Last-Modified`，64 KiB 分块流式输出（DSF 几百 MB 也不会读进内存）。**不转码**——
+浏览器能解 mp3/flac/m4a/ogg/opus/wav；ape/wv/mpc/dsf/dff 接口照样能取，但浏览器放不了（D29）。
+
+反代只需把 `Range` 透传（nginx 默认透传）；`/api/` 的 `proxy_buffering off` 同时利好 SSE 与流式。
 
 ## 数据
 
