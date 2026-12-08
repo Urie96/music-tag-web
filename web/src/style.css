@@ -1,0 +1,67 @@
+@import 'tailwindcss';
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-zinc-950 text-zinc-200 antialiased;
+    font-family:
+      ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans SC', 'PingFang SC',
+      'Microsoft YaHei', sans-serif;
+  }
+
+  /* 深色滚动条 */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-zinc-700) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-zinc-700/70;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    @apply bg-zinc-600;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800/60 px-2.5 py-1.5
+      text-xs text-zinc-300 transition-colors hover:bg-zinc-700/70 disabled:opacity-40;
+  }
+
+  .btn-primary {
+    @apply border-sky-600 bg-sky-600/90 text-white hover:bg-sky-600;
+  }
+
+  .input {
+    @apply w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm
+      text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-sky-600;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-none;
+  }
+}

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/mtw-core", "crates/mtw-api"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+lofty = "0.26"

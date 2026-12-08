@@ -1,0 +1,1265 @@
+//! HTTP 层。契约见 `docs/api.md`；未实现的接口返回 501 并带上文档里的错误码。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::{Multipart, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+mod jobs;
+
+use mtw_core::error::{CoreError, ErrorBody};
+use mtw_core::model::{CoverSpec, Job, JobProgress, WriteReport, WriteRequest};
+use mtw_core::{fs, Library, Store};
+
+struct AppState {
+    lib: Arc<Library>,
+    data_dir: PathBuf,
+    cover_thumb_size: u32,
+    store: Arc<Store>,
+    hub: Arc<jobs::JobHub>,
+}
+
+type Shared = Arc<AppState>;
+
+fn router(state: Shared) -> Router {
+    Router::new()
+        .route("/api/v1/meta", get(meta))
+        .route("/api/v1/fs/list", get(list))
+        .route("/api/v1/tags", get(get_tags).put(put_tags))
+        .route("/api/v1/cover", get(get_cover))
+        .route("/api/v1/covers", post(post_cover))
+        .route("/api/v1/covers/{id}", get(get_uploaded_cover).delete(delete_cover))
+        // 尚未实现（保持契约可见）
+        .route("/api/v1/tags/batch", put(put_tags_batch))
+        .route("/api/v1/lookup", post(lookup))
+        .route("/api/v1/lookup/fingerprint", post(fingerprint))
+        .route("/api/v1/lyric", get(lyric))
+        .route("/api/v1/autotag/jobs", post(post_autotag_job))
+        .route("/api/v1/jobs", get(list_jobs))
+        .route("/api/v1/jobs/{id}", get(get_job))
+        .route("/api/v1/jobs/{id}/events", get(job_events))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/v1/records", get(records))
+        .route("/api/v1/tidy", post(tidy))
+        .with_state(state)
+}
+
+// ---------------- 错误 ----------------
+
+fn fail(e: CoreError, path: Option<String>) -> Response {
+    let (status, _) = e.code();
+    let body = ErrorBody::of(&e, path);
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(body),
+    )
+        .into_response()
+}
+
+// ---------------- GET /meta ----------------
+
+#[derive(Serialize)]
+struct SourceMeta {
+    id: &'static str,
+    name: &'static str,
+    can_lookup: bool,
+    can_lyric: bool,
+}
+
+async fn meta(State(st): State<Shared>) -> Json<serde_json::Value> {
+    let mut sources: Vec<SourceMeta> = mtw_core::source::Source::ALL
+        .iter()
+        .map(|s| SourceMeta {
+            id: s.id(),
+            name: s.display(),
+            can_lookup: s.can_lookup(),
+            can_lyric: s.can_lyric(),
+        })
+        .collect();
+    // 聚合源
+    sources.push(SourceMeta {
+        id: "smart",
+        name: "智能刮削",
+        can_lookup: true,
+        can_lyric: false,
+    });
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "root_label": st.lib.label(),
+        "allow_ext": mtw_core::ALLOW_EXT,
+        "cover_thumb_size": st.cover_thumb_size,
+        "sources": sources,
+        "limits": {
+            "sync_batch_max": 100,
+            "max_page_size": 1000,
+            "upload_max_bytes": 20 * 1024 * 1024,
+            "lookup_limit_per_source": 20,
+        },
+        "features": { "fingerprint": mtw_core::source::acoustid::available() },
+    }))
+}
+
+// ---------------- GET /fs/list ----------------
+
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default = "root_path")]
+    path: String,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    order: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    include_unsupported: bool,
+    #[serde(default)]
+    with_record: Option<bool>,
+}
+
+fn root_path() -> String {
+    "/".to_string()
+}
+
+async fn list(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Response {
+    let sort = match q.sort.as_deref() {
+        Some("mtime") => fs::SortBy::Mtime,
+        Some("size") => fs::SortBy::Size,
+        _ => fs::SortBy::Name,
+    };
+    let order = match q.order.as_deref() {
+        Some("desc") => fs::Order::Desc,
+        _ => fs::Order::Asc,
+    };
+    let opts = fs::ListOptions {
+        sort,
+        order,
+        query: q.q.as_deref(),
+        include_unsupported: q.include_unsupported,
+        limit: 5000,
+    };
+    match fs::list(&st.lib, &q.path, &opts) {
+        Ok(mut out) => {
+            // 附上每个文件最近一次处理记录（角标）
+            if q.with_record.unwrap_or(true) {
+                if let Ok(map) = st.store.records_in_dir(&out.path) {
+                    for entry in out.entries.iter_mut() {
+                        if entry.kind == "file" {
+                            entry.record = map.get(&entry.path).cloned();
+                        }
+                    }
+                }
+            }
+            Json(json!({
+            "path": out.path,
+            "parent": out.parent,
+            "entries": out.entries,
+            "summary": {"dirs": out.dirs, "files": out.files, "bytes": out.bytes},
+            "truncated": out.truncated,
+        }))
+            .into_response()
+        }
+        Err(e) => fail(e, Some(q.path)),
+    }
+}
+
+// ---------------- GET/PUT /tags ----------------
+
+#[derive(Deserialize)]
+struct TagsQuery {
+    path: String,
+}
+
+async fn get_tags(State(st): State<Shared>, Query(q): Query<TagsQuery>) -> Response {
+    let abs = match st.lib.resolve_existing(&q.path) {
+        Ok(p) => p,
+        Err(e) => return fail(e, Some(q.path)),
+    };
+    match mtw_core::tags::read(&abs) {
+        Ok(mut tags) => {
+            tags.path = st.lib.relative(&abs);
+            if let Some(cover) = tags.cover.as_mut() {
+                let enc = urlencode(&tags.path);
+                cover.thumb_url = format!("/api/v1/cover?path={enc}&size=thumb");
+                cover.full_url = format!("/api/v1/cover?path={enc}&size=full");
+            }
+            Json(tags).into_response()
+        }
+        Err(e) => fail(e, Some(q.path)),
+    }
+}
+
+#[derive(Deserialize)]
+struct PutTagsBody {
+    path: String,
+    #[serde(default)]
+    patch: mtw_core::model::TagPatch,
+    #[serde(default)]
+    cover: CoverSpec,
+    #[serde(default)]
+    sidecar: mtw_core::model::Sidecar,
+    #[serde(default)]
+    rename: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn put_tags(
+    State(st): State<Shared>,
+    Json(body): Json<PutTagsBody>,
+) -> Response {
+    let abs = match st.lib.resolve_existing(&body.path) {
+        Ok(p) => p,
+        Err(e) => return fail(e, Some(body.path)),
+    };
+    let action = match mtw_core::tags::cover::resolve(&body.cover, Some(&st.data_dir.join("covers"))).await {
+        Ok(a) => a,
+        Err(e) => return fail(e, Some(body.path)),
+    };
+    let req = WriteRequest {
+        patch: body.patch,
+        cover: body.cover,
+        sidecar: body.sidecar,
+        rename: body.rename,
+        dry_run: body.dry_run,
+    };
+    match mtw_core::tags::write(&abs, &req, &action) {
+        Ok(mut report) => {
+            report.path = st.lib.relative(&abs);
+            let _ = st.store.upsert_record(&report.path, "ok", None, None);
+            if let Some(renamed) = report.renamed_to.clone() {
+                report.renamed_to = Some(st.lib.relative(PathBuf::from(renamed).as_path()));
+            }
+            Json::<WriteReport>(report).into_response()
+        }
+        Err(e) => fail(e, Some(body.path)),
+    }
+}
+
+fn safe_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+// ---------------- POST /lookup ----------------
+
+#[derive(Deserialize)]
+struct LookupBody {
+    query: mtw_core::source::Query,
+    #[serde(default)]
+    sources: Vec<String>,
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default = "default_limit")]
+    limit_per_source: usize,
+    #[serde(default)]
+    include_lyric: bool,
+}
+
+fn default_mode() -> String {
+    "single".to_string()
+}
+fn default_limit() -> usize {
+    10
+}
+
+async fn lookup(Json(body): Json<LookupBody>) -> Response {
+    use mtw_core::source::Source;
+
+    if body.query.title.trim().is_empty() {
+        return fail(CoreError::PathInvalid, None).into_response();
+    }
+
+    // 音源解析：smart 展开为全部可用源
+    let mut ids = body.sources.clone();
+    let mut is_smart = body.mode == "smart";
+    if ids.is_empty() {
+        ids = Source::ALL.iter().map(|s| s.id().to_string()).collect();
+    }
+    if ids.iter().any(|s| s == "smart") {
+        is_smart = true;
+        ids = Source::ALL.iter().map(|s| s.id().to_string()).collect();
+    }
+    let mut unknown = Vec::new();
+    let sources: Vec<Source> = ids
+        .iter()
+        .filter_map(|s| match Source::parse(s) {
+            Some(src) => Some(src),
+            None => {
+                unknown.push(s.clone());
+                None
+            }
+        })
+        .collect();
+    if sources.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST",
+                "message": format!("无可用音源: {:?}", unknown)}})),
+        )
+            .into_response();
+    }
+
+    let limit = body.limit_per_source.clamp(1, 30);
+    let (mut results, reports) = if is_smart {
+        mtw_core::source::smart(&sources, &body.query, limit).await
+    } else {
+        let (items, reports) = mtw_core::source::lookup(&sources, &body.query, limit).await;
+        (items, reports)
+    };
+
+    if results.is_empty() && reports.iter().all(|r| !r.ok) {
+        return fail(CoreError::AllSourcesFailed, None);
+    }
+    if body.include_lyric {
+        for c in results.iter_mut() {
+            c.has_lyric = c.has_lyric && !c.lyric_id.is_empty();
+        }
+    }
+
+    Json(json!({
+        "results": results,
+        "sources": reports,
+        "unknown_sources": unknown,
+    }))
+    .into_response()
+}
+
+// ---------------- GET /lyric ----------------
+
+#[derive(Deserialize)]
+struct LyricQuery {
+    source: String,
+    id: String,
+}
+
+async fn lyric(Query(q): Query<LyricQuery>) -> Response {
+    use mtw_core::source::Source;
+    let Some(src) = Source::parse(&q.source) else {
+        return fail(CoreError::LyricUnsupported, None);
+    };
+    match mtw_core::source::lyric(src, &q.id).await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => fail(e, None),
+    }
+}
+
+
+// ---------------- 作业 / 记录 ----------------
+
+#[derive(Deserialize)]
+struct AutotagBody {
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    recursive: bool,
+    #[serde(default)]
+    sources: Vec<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    only_empty: bool,
+    #[serde(default)]
+    write: WriteFlags,
+    #[serde(default)]
+    rename: bool,
+    #[serde(default)]
+    rename_template: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct WriteFlags {
+    lyrics: Option<bool>,
+    cover: Option<bool>,
+    lrc_file: bool,
+    cover_file: bool,
+}
+
+async fn post_autotag_job(
+    State(st): State<Shared>,
+    Json(body): Json<AutotagBody>,
+) -> Response {
+    use mtw_core::score::MatchMode;
+    use mtw_core::source::Source;
+
+    if body.paths.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "paths 不能为空"}})),
+        )
+            .into_response();
+    }
+
+    // 展开成文件清单（目录 → 音频文件）
+    let mut files: Vec<String> = Vec::new();
+    for p in &body.paths {
+        match mtw_core::autotag::expand(&st.lib, p, body.recursive) {
+            Ok(mut v) => files.append(&mut v),
+            Err(e) => return fail(e, Some(p.clone())),
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "没有可处理的音频文件"}})),
+        )
+            .into_response();
+    }
+
+    // 音源
+    let mut sources: Vec<Source> = if body.sources.is_empty() {
+        Source::TEXT.to_vec()
+    } else {
+        body.sources
+            .iter()
+            .filter(|s| **s != "smart")
+            .filter_map(|s| Source::parse(s))
+            .collect()
+    };
+    if sources.is_empty() {
+        sources = Source::TEXT.to_vec();
+    }
+
+    let cfg = mtw_core::autotag::AutotagConfig {
+        sources,
+        mode: if body.mode.as_deref() == Some("loose") {
+            MatchMode::Loose
+        } else {
+            MatchMode::Strict
+        },
+        only_empty: body.only_empty,
+        lyrics: body.write.lyrics.unwrap_or(true),
+        cover: body.write.cover.unwrap_or(true),
+        lrc_file: body.write.lrc_file,
+        cover_file: body.write.cover_file,
+        rename: body.rename,
+        rename_template: body.rename_template.clone(),
+    };
+
+    let id = format!(
+        "j_{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let job = Job {
+        id: id.clone(),
+        kind: "autotag".into(),
+        state: "queued".into(),
+        request: json!({
+            "paths": body.paths,
+            "recursive": body.recursive,
+            "sources": body.sources,
+            "mode": body.mode,
+            "only_empty": body.only_empty,
+            "rename": body.rename,
+        }),
+        progress: JobProgress {
+            total: files.len(),
+            ..Default::default()
+        },
+        error: None,
+        created_at: mtw_core::now_rfc3339(),
+        started_at: None,
+        finished_at: None,
+    };
+    if let Err(e) = st.store.job_create(&job) {
+        return fail(e, None);
+    }
+    if let Err(e) = st.store.job_items_init(&id, &files) {
+        return fail(e, None);
+    }
+
+    jobs::spawn_autotag(
+        st.hub.clone(),
+        st.store.clone(),
+        st.lib.clone(),
+        id.clone(),
+        files,
+        cfg,
+    );
+
+    (StatusCode::ACCEPTED, Json(json!({ "job": job }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default)]
+    page: Option<u32>,
+    #[serde(default)]
+    page_size: Option<u32>,
+    #[serde(default)]
+    items_page: Option<u32>,
+    #[serde(default)]
+    items_page_size: Option<u32>,
+    #[serde(default)]
+    items_state: Option<String>,
+}
+
+fn page_of(q: &PageQuery) -> (u32, u32) {
+    (
+        q.page.unwrap_or(1).max(1),
+        q.page_size.unwrap_or(50).clamp(1, 1000),
+    )
+}
+
+async fn list_jobs(State(st): State<Shared>, Query(q): Query<PageQuery>) -> Response {
+    let (page, size) = page_of(&q);
+    match st
+        .store
+        .jobs_page(q.kind.as_deref(), q.state.as_deref(), page, size)
+    {
+        Ok((total, items)) => Json(json!({
+            "page": page, "page_size": size, "total": total, "items": items
+        }))
+        .into_response(),
+        Err(e) => fail(e, None),
+    }
+}
+
+async fn get_job(
+    State(st): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<PageQuery>,
+) -> Response {
+    let job = match st.store.job_get(&id) {
+        Ok(Some(j)) => j,
+        Ok(None) => return fail(CoreError::JobNotFound, None),
+        Err(e) => return fail(e, None),
+    };
+    let ip = q.items_page.unwrap_or(1).max(1);
+    let ips = q.items_page_size.unwrap_or(50).clamp(1, 1000);
+    match st
+        .store
+        .job_items_page(&id, q.items_state.as_deref(), ip, ips)
+    {
+        Ok((total, items)) => Json(json!({
+            "id": job.id, "kind": job.kind, "state": job.state,
+            "request": job.request, "progress": job.progress, "error": job.error,
+            "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at,
+            "items": { "page": ip, "page_size": ips, "total": total, "items": items }
+        }))
+        .into_response(),
+        Err(e) => fail(e, None),
+    }
+}
+
+async fn cancel_job(
+    State(st): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let job = match st.store.job_get(&id) {
+        Ok(Some(j)) => j,
+        Ok(None) => return fail(CoreError::JobNotFound, None),
+        Err(e) => return fail(e, None),
+    };
+    if jobs::is_finished(&job) {
+        return fail(CoreError::JobFinished, None);
+    }
+    st.hub.cancel(&id);
+    (StatusCode::ACCEPTED, Json(json!({"id": id, "state": "canceling"}))).into_response()
+}
+
+async fn job_events(
+    State(st): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures::StreamExt;
+
+    let job = match st.store.job_get(&id) {
+        Ok(Some(j)) => j,
+        Ok(None) => return fail(CoreError::JobNotFound, None),
+        Err(e) => return fail(e, None),
+    };
+
+    // 已结束：直接给快照 + done
+    if jobs::is_finished(&job) {
+        let stream = futures::stream::iter(vec![
+            Ok::<_, std::convert::Infallible>(
+                Event::default().event("progress").data(
+                    serde_json::to_string(&job.progress).unwrap_or_default(),
+                ),
+            ),
+            Ok(Event::default().event("done").data(
+                json!({"state": job.state, "finished_at": job.finished_at}).to_string(),
+            )),
+        ]);
+        return Sse::new(stream).into_response();
+    }
+
+    let Some(rx) = st.hub.subscribe(&id) else {
+        // 进程重启后历史作业没有通道：给一个快照后关闭
+        let snapshot = json!({"state": job.state, "progress": job.progress, "reconnected": true});
+        let stream = futures::stream::iter(vec![Ok::<_, std::convert::Infallible>(
+            Event::default().event("done").data(snapshot.to_string()),
+        )]);
+        return Sse::new(stream).into_response();
+    };
+
+    // 首帧补一个当前进度快照
+    let snapshot = Event::default()
+        .event("progress")
+        .data(serde_json::to_string(&job.progress).unwrap_or_default());
+
+    let live = futures::stream::unfold((rx, false), |(mut rx, finished)| async move {
+        if finished {
+            return None;
+        }
+        match rx.recv().await {
+            Ok(ev) => {
+                let is_done = ev.event == "done";
+                Some((
+                    Ok::<_, std::convert::Infallible>(Event::default().event(ev.event).data(ev.data)),
+                    (rx, is_done),
+                ))
+            }
+            Err(_) => None,
+        }
+    });
+
+    let stream = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(snapshot) })
+        .chain(live);
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn records(State(st): State<Shared>, Query(q): Query<PageQuery>) -> Response {
+    let (page, size) = page_of(&q);
+    let prefix = q.prefix.unwrap_or_else(|| "/".to_string());
+    match st
+        .store
+        .records_page(&prefix, q.state.as_deref(), page, size)
+    {
+        Ok((total, mut items)) => {
+            for r in items.iter_mut() {
+                r.missing = match st.lib.resolve(&r.path) {
+                    Ok(p) => !p.exists(),
+                    Err(_) => true,
+                };
+            }
+            Json(json!({
+            "page": page, "page_size": size, "total": total, "items": items
+        }))
+            .into_response()
+        }
+        Err(e) => fail(e, None),
+    }
+}
+
+
+// ---------------- PUT /tags/batch ----------------
+
+#[derive(Deserialize)]
+struct BatchBody {
+    #[serde(default)]
+    paths: Vec<String>,
+    /// 原始 JSON，保留「缺省=不改 / null=清空」的区别，worker 里再反序列化
+    #[serde(default)]
+    patch: serde_json::Value,
+    #[serde(default)]
+    cover: serde_json::Value,
+    #[serde(default)]
+    sidecar: mtw_core::model::Sidecar,
+    #[serde(default)]
+    rename: bool,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    recursive: bool,
+}
+
+#[derive(Deserialize)]
+struct AsyncQuery {
+    #[serde(default)]
+    r#async: Option<String>,
+}
+
+async fn put_tags_batch(
+    State(st): State<Shared>,
+    Query(q): Query<AsyncQuery>,
+    Json(body): Json<BatchBody>,
+) -> Response {
+    use mtw_core::model::{CoverSpec, TagPatch};
+
+    if body.paths.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "paths 不能为空"}})),
+        )
+            .into_response();
+    }
+    // 先校验 patch/cover 结构
+    let patch: TagPatch = match serde_json::from_value(body.patch.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": {"code": "BAD_REQUEST",
+                    "message": format!("patch 结构非法: {e}")}})),
+            )
+                .into_response()
+        }
+    };
+    let cover: CoverSpec = if body.cover.is_null() {
+        CoverSpec::Keep
+    } else {
+        match serde_json::from_value(body.cover.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": {"code": "BAD_REQUEST",
+                        "message": format!("cover 结构非法: {e}")}})),
+                )
+                    .into_response()
+            }
+        }
+    };
+
+    // 展开文件
+    let mut files: Vec<String> = Vec::new();
+    for p in &body.paths {
+        match mtw_core::autotag::expand(&st.lib, p, body.recursive) {
+            Ok(mut v) => files.append(&mut v),
+            Err(e) => return fail(e, Some(p.clone())),
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "没有可处理的音频文件"}})),
+        )
+            .into_response();
+    }
+
+    let mode = q.r#async.as_deref().unwrap_or("auto");
+    let sync_max = 100usize;
+    let run_async = match mode {
+        "always" => true,
+        "never" => {
+            if files.len() > sync_max {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": {"code": "BATCH_TOO_LARGE",
+                        "message": format!("同步模式上限 {sync_max} 个文件，实际 {}", files.len())}})),
+                )
+                    .into_response();
+            }
+            false
+        }
+        _ => files.len() > sync_max,
+    };
+
+    if !run_async {
+        let action = match mtw_core::tags::cover::resolve(&cover, Some(&st.data_dir.join("covers"))).await {
+            Ok(a) => a,
+            Err(e) => return fail(e, None),
+        };
+        let mut results = Vec::new();
+        let (mut ok, mut failed) = (0usize, 0usize);
+        for rel in &files {
+            let abs = match st.lib.resolve_existing(rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    failed += 1;
+                    results.push(json!({"path": rel, "ok": false,
+                        "error": {"code": e.code().1, "message": e.to_string()}}));
+                    continue;
+                }
+            };
+            let req = WriteRequest {
+                patch: patch.clone(),
+                cover: cover.clone(),
+                sidecar: body.sidecar,
+                rename: body.rename,
+                dry_run: body.dry_run,
+            };
+            match mtw_core::tags::write(&abs, &req, &action) {
+                Ok(r) => {
+                    ok += 1;
+                    if !body.dry_run {
+                        let _ = st.store.upsert_record(rel, "ok", None, None);
+                    }
+                    results.push(json!({
+                        "path": rel, "ok": true, "renamed_to": r.renamed_to,
+                        "warnings": r.warnings
+                    }));
+                }
+                Err(e) => {
+                    failed += 1;
+                    results.push(json!({"path": rel, "ok": false,
+                        "error": {"code": e.code().1, "message": e.to_string()}}));
+                }
+            }
+        }
+        return Json(json!({"ok": ok, "failed": failed, "results": results, "dry_run": body.dry_run}))
+            .into_response();
+    }
+
+    // 异步：建作业
+    let id = format!(
+        "j_{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let job = Job {
+        id: id.clone(),
+        kind: "batch_tags".into(),
+        state: "queued".into(),
+        request: json!({
+            "paths": body.paths,
+            "patch": body.patch,
+            "cover": body.cover,
+            "sidecar": {"lrc": body.sidecar.lrc, "cover": body.sidecar.cover},
+            "rename": body.rename,
+            "dry_run": body.dry_run,
+        }),
+        progress: JobProgress {
+            total: files.len(),
+            ..Default::default()
+        },
+        error: None,
+        created_at: mtw_core::now_rfc3339(),
+        started_at: None,
+        finished_at: None,
+    };
+    if let Err(e) = st.store.job_create(&job) {
+        return fail(e, None);
+    }
+    if let Err(e) = st.store.job_items_init(&id, &files) {
+        return fail(e, None);
+    }
+    jobs::spawn_batch(
+        st.hub.clone(),
+        st.store.clone(),
+        st.lib.clone(),
+        id.clone(),
+        files,
+        jobs::BatchSpec {
+            patch,
+            cover,
+            sidecar: body.sidecar,
+            rename: body.rename,
+            dry_run: body.dry_run,
+        },
+        st.data_dir.join("covers"),
+    );
+    (StatusCode::ACCEPTED, Json(json!({"job": job}))).into_response()
+}
+
+// ---------------- POST /lookup/fingerprint ----------------
+
+#[derive(Deserialize)]
+struct FingerprintBody {
+    path: String,
+}
+
+async fn fingerprint(State(st): State<Shared>, Json(body): Json<FingerprintBody>) -> Response {
+    if !mtw_core::source::acoustid::available() {
+        return fail(CoreError::FingerprintUnavailable, Some(body.path));
+    }
+    let abs = match st.lib.resolve_existing(&body.path) {
+        Ok(p) => p,
+        Err(e) => return fail(e, Some(body.path)),
+    };
+    match mtw_core::source::acoustid::lookup(&abs).await {
+        Ok((duration_ms, results)) => Json(json!({
+            "duration_ms": duration_ms,
+            "path": st.lib.relative(&abs),
+            "results": results,
+        }))
+        .into_response(),
+        Err(e) => fail(e, Some(body.path)),
+    }
+}
+
+// ---------------- POST /tidy ----------------
+
+#[derive(Deserialize)]
+struct TidyBody {
+    #[serde(default)]
+    paths: Vec<String>,
+    root: String,
+    #[serde(default)]
+    group_by: Vec<String>,
+    #[serde(default)]
+    unknown: Option<String>,
+    #[serde(default)]
+    recursive: bool,
+    #[serde(default = "default_true")]
+    dry_run: bool,
+    #[serde(default)]
+    on_conflict: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn tidy(State(st): State<Shared>, Json(body): Json<TidyBody>) -> Response {
+    use mtw_core::tidy::{Conflict, GroupBy, TidyRequest};
+
+    if body.paths.is_empty() || body.group_by.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST",
+                "message": "paths 与 group_by 都必须非空"}})),
+        )
+            .into_response();
+    }
+    let mut groups = Vec::new();
+    for g in &body.group_by {
+        match GroupBy::parse(g) {
+            Some(x) => groups.push(x),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": {"code": "BAD_REQUEST",
+                        "message": format!("不支持的 group_by: {g}")}})),
+                )
+                    .into_response()
+            }
+        }
+    }
+    let req = TidyRequest {
+        paths: body.paths,
+        root: body.root,
+        group_by: groups,
+        unknown: body.unknown.unwrap_or_else(|| "未知".to_string()),
+        recursive: body.recursive,
+        dry_run: body.dry_run,
+        on_conflict: Conflict::parse(body.on_conflict.as_deref().unwrap_or("suffix")),
+    };
+    match mtw_core::tidy::tidy(&st.lib, &req) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => fail(e, None),
+    }
+}
+
+// ---------------- GET /cover ----------------
+
+#[derive(Deserialize)]
+struct CoverQuery {
+    path: String,
+    #[serde(default)]
+    size: Option<String>,
+}
+
+async fn get_cover(
+    State(st): State<Shared>,
+    Query(q): Query<CoverQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let abs = match st.lib.resolve_existing(&q.path) {
+        Ok(p) => p,
+        Err(e) => return fail(e, Some(q.path)),
+    };
+    let bytes = match mtw_core::tags::cover::load(&abs) {
+        Ok(Some(b)) => b,
+        Ok(None) => return fail(CoreError::CoverNotFound, Some(q.path)),
+        Err(e) => return fail(e, Some(q.path)),
+    };
+    let etag = mtw_core::tags::cover::etag(&bytes);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == etag)
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let full = q.size.as_deref() != Some("thumb");
+    let body = if full {
+        bytes
+    } else {
+        match mtw_core::tags::cover::thumbnail(&bytes, st.cover_thumb_size) {
+            Ok(t) => t,
+            Err(e) => return fail(e, Some(q.path)),
+        }
+    };
+    let mime = if full {
+        image_mime(&body)
+    } else {
+        "image/jpeg"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::ETAG, etag),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=86400, immutable".to_string(),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn image_mime(bytes: &[u8]) -> &'static str {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        _ => "image/jpeg",
+    }
+}
+
+// ---------------- POST /covers ----------------
+
+#[derive(Serialize)]
+struct UploadedCover {
+    id: String,
+    url: String,
+    width: u32,
+    height: u32,
+    bytes: usize,
+    format: String,
+}
+
+async fn post_cover(State(st): State<Shared>, mut multipart: Multipart) -> Response {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let data = match field.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return fail(
+                    CoreError::TagWrite(format!("读取上传内容失败: {e}")),
+                    None,
+                )
+            }
+        };
+        let info = match mtw_core::tags::cover::describe(&data) {
+            Ok(Some(info)) => info,
+            Ok(None) => return fail(CoreError::ImageInvalid, None),
+            Err(e) => return fail(e, None),
+        };
+        if info.bytes > 20 * 1024 * 1024 {
+            return fail(
+                CoreError::TagWrite("图片超过 20 MiB".into()),
+                None,
+            );
+        }
+        let id = format!("u_{:x}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0));
+        let dir = st.data_dir.join("covers");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return fail(CoreError::Io(e), None);
+        }
+        if let Err(e) = std::fs::write(dir.join(&id), &data) {
+            return fail(CoreError::Io(e), None);
+        }
+        return Json(UploadedCover {
+            url: format!("/api/v1/covers/{id}"),
+            id,
+            width: info.width,
+            height: info.height,
+            bytes: info.bytes,
+            format: info.format,
+        })
+        .into_response();
+    }
+    fail(CoreError::ImageInvalid, None)
+}
+
+async fn get_uploaded_cover(
+    State(st): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let path = st.data_dir.join("covers").join(safe_id(&id));
+    match std::fs::read(&path) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, image_mime(&bytes).to_string())],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => fail(CoreError::CoverNotFound, None),
+    }
+}
+
+async fn delete_cover(
+    State(st): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let path = st.data_dir.join("covers").join(safe_id(&id));
+    let _ = std::fs::remove_file(path);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+// ---------------- 工具 ----------------
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+const USAGE: &str = "\
+mtw — Music Tag Web 后端（HTTP 契约见 docs/api.md）
+
+用法: mtw [选项]
+
+  --library-root <PATH>   曲库根目录（默认 $MTW_LIBRARY_ROOT，否则当前目录）
+  --data-dir <PATH>       数据目录：封面暂存、缩略图缓存、SQLite（默认 $MTW_DATA_DIR 或 ./data）
+  --db <PATH>             SQLite 文件（默认 <data-dir>/mtw.db，或 $MTW_DB）
+  --bind <ADDR:PORT>      监听地址（默认 $MTW_BIND 或 127.0.0.1:8080）
+  --root-label <TEXT>     /meta 里给用户看的名字（默认 曲库）
+  --fpcalc-path <PATH>    fpcalc 可执行文件（默认 $MTW_FPCALC，再退回 PATH）
+  -h, --help              显示本帮助
+
+环境变量同样生效；**命令行优先于环境变量**。
+";
+
+#[derive(Default)]
+struct Options {
+    library_root: Option<String>,
+    data_dir: Option<String>,
+    db: Option<String>,
+    bind: Option<String>,
+    root_label: Option<String>,
+    fpcalc_path: Option<String>,
+}
+
+/// 返回 Ok(None) 表示用户要 --help。手写解析：只有 6 个参数，不值得引入 clap。
+fn parse_args() -> Result<Option<Options>, String> {
+    let mut opts = Options::default();
+    let mut args = std::env::args().skip(1);
+
+    while let Some(arg) = args.next() {
+        let (key, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k.to_string(), Some(v.to_string())),
+            None => (arg.clone(), None),
+        };
+        if key == "-h" || key == "--help" {
+            return Ok(None);
+        }
+
+        let mut take = |name: &str| -> Result<String, String> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            args.next()
+                .ok_or_else(|| format!("{name} 缺少参数值（--help 看用法）"))
+        };
+
+        match key.as_str() {
+            "--library-root" => opts.library_root = Some(take("--library-root")?),
+            "--data-dir" => opts.data_dir = Some(take("--data-dir")?),
+            "--db" => opts.db = Some(take("--db")?),
+            "--bind" => opts.bind = Some(take("--bind")?),
+            "--root-label" => opts.root_label = Some(take("--root-label")?),
+            "--fpcalc-path" => opts.fpcalc_path = Some(take("--fpcalc-path")?),
+            other => return Err(format!("未知参数: {other}（--help 看用法）")),
+        }
+    }
+    Ok(Some(opts))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,mtw=debug".into()),
+        )
+        .init();
+
+    let opts = match parse_args() {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("参数错误: {e}");
+            std::process::exit(2);
+        }
+    };
+    // --fpcalc-path 落到环境变量，core 侧统一按 MTW_FPCALC 解析
+    if let Some(p) = &opts.fpcalc_path {
+        std::env::set_var("MTW_FPCALC", p);
+    }
+
+    let root = opts
+        .library_root
+        .or_else(|| std::env::var("MTW_LIBRARY_ROOT").ok())
+        .unwrap_or_else(|| ".".into());
+    let label = opts
+        .root_label
+        .or_else(|| std::env::var("MTW_ROOT_LABEL").ok())
+        .unwrap_or_else(|| "曲库".into());
+    let data_dir = PathBuf::from(
+        opts.data_dir
+            .or_else(|| std::env::var("MTW_DATA_DIR").ok())
+            .unwrap_or_else(|| "./data".into()),
+    );
+    let bind = opts
+        .bind
+        .or_else(|| std::env::var("MTW_BIND").ok())
+        .unwrap_or_else(|| "127.0.0.1:8080".into());
+
+    std::fs::create_dir_all(&data_dir)?;
+    let lib = Library::new(root, label)?;
+    tracing::info!(root = %lib.root().display(), data = %data_dir.display(), "启动");
+
+    let db = opts
+        .db
+        .or_else(|| std::env::var("MTW_DB").ok())
+        .unwrap_or_else(|| data_dir.join("mtw.db").to_string_lossy().into_owned());
+    let store = Arc::new(Store::open(std::path::Path::new(&db))?);
+    if let Ok(n) = store.recover_dangling_jobs() {
+        if n > 0 {
+            tracing::warn!(count = n, "上次未完成的作业已标记为 failed");
+        }
+    }
+    tracing::info!(db = %db, "sqlite 就绪");
+
+    let state = Arc::new(AppState {
+        lib: Arc::new(lib),
+        data_dir,
+        cover_thumb_size: 320,
+        store,
+        hub: Arc::new(jobs::JobHub::new()),
+    });
+
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    tracing::info!("listening on http://{bind}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

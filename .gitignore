@@ -1,0 +1,13 @@
+# 构建产物：nix 打包时生成（cargo build --release / pnpm build）
+rust/target/
+web/node_modules/
+web/.vite/
+
+# 运行时数据
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# 本机全局 ignore 里的 `tags`（ctags 产物）会误伤这个源码目录
+!rust/crates/mtw-core/src/tags/
