@@ -232,8 +232,14 @@ const lyricStats = computed(() => {
       </div>
 
       <template v-else-if="tags">
-        <!-- 试听：原始字节 + Range，后端不转码（docs/api.md §3.19） -->
-        <AudioPlayer v-if="playable" :key="`player-${path}`" :src="streamUrl(path)" />
+        <!-- 试听：原始字节 + Range，后端不转码（docs/api.md §3.19）；
+             把草稿里的歌词一起丢进去，方便对轴 -->
+        <AudioPlayer
+          v-if="playable"
+          :key="`player-${path}`"
+          :src="streamUrl(path)"
+          :lyrics="draft.lyrics"
+        />
         <p v-else class="rounded border border-line bg-surface p-2 text-xs text-ink-faint">
           .{{ info?.filename.split('.').pop() }} 浏览器无法试听（容器不支持），只能编辑标签。
         </p>

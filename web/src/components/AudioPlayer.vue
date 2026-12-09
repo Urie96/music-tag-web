@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+
+import { activeLyricIndex, parseLyrics, type LyricLine } from '@/lib/lrc'
 
 const props = defineProps<{
   /** /api/v1/stream?... 的 URL（§3.19） */
   src: string
+  /** 当前草稿里的歌词（LRC 优先；纯文本只能看、不能对齐） */
+  lyrics?: string
 }>()
 
 const audio = ref<HTMLAudioElement | null>(null)
@@ -98,6 +102,35 @@ function toggleMute() {
 function onError() {
   loading.value = false
   error.value = '浏览器无法解码这个文件（容器或编码不支持）'
+}
+
+/* ---------- 歌词对齐 ---------- */
+
+const lines = computed<LyricLine[]>(() => parseLyrics(props.lyrics ?? ''))
+const timed = computed(() => lines.value.some((l) => l.timeMs !== null))
+const activeIndex = computed(() =>
+  timed.value ? activeLyricIndex(lines.value, current.value * 1000) : -1,
+)
+
+const lyricList = ref<HTMLDivElement | null>(null)
+
+/** 当前句滚到列表中间。手动算 scrollTop，避免 scrollIntoView 把整页也带走 */
+watch(activeIndex, async (idx) => {
+  if (idx < 0) return
+  await nextTick()
+  const box = lyricList.value
+  const row = box?.children[idx] as HTMLElement | undefined
+  if (!box || !row) return
+  box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2 + row.clientHeight / 2)
+})
+
+/** 点一句 = 跳到那句（暂停中也开始放，方便对轴） */
+function seekToLine(line: LyricLine) {
+  const el = audio.value
+  if (!el || line.timeMs === null) return
+  el.currentTime = line.timeMs / 1000
+  current.value = el.currentTime
+  if (el.paused) void el.play().catch(() => (error.value = '播放失败'))
 }
 
 // 换文件时完全重置（父组件按 path 重新挂载，这里再兜一层）
@@ -206,5 +239,39 @@ watch(
     <p v-if="loading && !error" class="mt-1 text-xs text-ink-faint">加载中…</p>
     <p v-else class="mt-1 text-xs text-ink-faint">点这里聚焦后：空格 播放/暂停 · ←/→ ±5 秒</p>
     <p v-if="error" class="mt-1 text-xs text-danger">{{ error }}</p>
+
+    <!-- 歌词对齐：验证时间轴是否跟声音同步 -->
+    <div v-if="lines.length" class="mt-2 border-t border-line pt-2">
+      <div v-if="timed" class="mb-1 flex items-center justify-between text-2xs text-ink-faint">
+        <span>歌词</span>
+        <span>点一句可跳转</span>
+      </div>
+      <div
+        v-else
+        class="mb-1 text-2xs text-ink-faint"
+        title="没有 [mm:ss.xx] 时间轴，只能看文本，无法验证是否和声音对齐"
+      >
+        歌词（无时间轴，不能对齐）
+      </div>
+
+      <div
+        ref="lyricList"
+        class="max-h-44 overflow-auto rounded bg-surface px-2 py-1.5 text-xs leading-relaxed select-none"
+      >
+        <p
+          v-for="(line, i) in lines"
+          :key="`${i}-${line.timeMs ?? 'x'}`"
+          class="rounded px-1 py-0.5 transition-colors"
+          :class="[
+            line.timeMs !== null ? 'cursor-pointer hover:bg-sunken' : '',
+            i === activeIndex ? 'bg-primary-soft font-medium text-primary' : 'text-ink-muted',
+          ]"
+          :title="line.timeMs !== null ? `跳到 ${fmt(line.timeMs / 1000)}` : undefined"
+          @click="seekToLine(line)"
+        >
+          {{ line.text || '♪' }}
+        </p>
+      </div>
+    </div>
   </div>
 </template>
