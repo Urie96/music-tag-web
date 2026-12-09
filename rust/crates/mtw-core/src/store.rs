@@ -184,6 +184,42 @@ impl Store {
         Ok(out)
     }
 
+    /// 按一批具体路径取记录（递归平铺列表用：要的是散落在不同子目录里的文件）。
+    pub fn records_for(&self, paths: &[String]) -> Result<HashMap<String, Record>> {
+        const CHUNK: usize = 500;
+        let mut out = HashMap::new();
+        if paths.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.lock()?;
+        for chunk in paths.chunks(CHUNK) {
+            let mut sql = String::from(
+                "SELECT path, state, source, message, updated_at FROM record WHERE path IN (",
+            );
+            for i in 0..chunk.len() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push(')');
+            let mut stmt = conn.prepare(&sql).map_err(io_err)?;
+            let mut rows = stmt.query(params_from_iter(chunk.iter())).map_err(io_err)?;
+            while let Some(r) = rows.next().map_err(io_err)? {
+                let rec = Record {
+                    path: r.get(0).map_err(io_err)?,
+                    state: r.get(1).map_err(io_err)?,
+                    source: r.get(2).map_err(io_err)?,
+                    message: r.get(3).map_err(io_err)?,
+                    updated_at: r.get(4).map_err(io_err)?,
+                    missing: false,
+                };
+                out.insert(rec.path.clone(), rec);
+            }
+        }
+        Ok(out)
+    }
+
     /// 把「旧路径已消失、身份一致」的记录认领给新路径（D33）。
     ///
     /// `ids` 是「新路径 → 当前身份」，调用方只传**还没有记录**的条目。
@@ -864,6 +900,26 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, "/sorted/b.flac");
         assert!(st.records_in_dir("/sorted").unwrap().contains_key("/sorted/b.flac"));
+    }
+
+    #[test]
+    fn records_for_crosses_directories() {
+        let st = Store::open_memory().unwrap();
+        st.upsert_record("/a/1.flac", "ok", None, None, None).unwrap();
+        st.upsert_record("/a/b/2.flac", "failed", None, None, None).unwrap();
+        st.upsert_record("/a/b/c/3.flac", "ok", None, None, None).unwrap();
+
+        let map = st
+            .records_for(&[
+                "/a/1.flac".to_string(),
+                "/a/b/c/3.flac".to_string(),
+                "/a/missing.flac".to_string(),
+            ])
+            .unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["/a/b/c/3.flac"].state, "ok");
+        assert!(!map.contains_key("/a/missing.flac"));
+        assert!(st.records_for(&[]).unwrap().is_empty());
     }
 
     #[test]

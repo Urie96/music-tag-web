@@ -49,6 +49,14 @@ export function parentPath(path: string): string {
   return idx <= 0 ? '/' : path.slice(0, idx)
 }
 
+/** 平铺列表用：文件相对于 `root` 的目录（不含文件名）；就在根上时返回空串 */
+export function relativeDir(path: string, root: string): string {
+  const base = root.replace(/\/+$/, '')
+  const full = base && path.startsWith(base) ? path.slice(base.length) : path
+  const idx = full.lastIndexOf('/')
+  return idx > 0 ? full.slice(1, idx) : ''
+}
+
 export function baseName(path: string): string {
   if (path === '/' || path === '') return '/'
   return path.slice(path.lastIndexOf('/') + 1)

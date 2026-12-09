@@ -13,12 +13,7 @@ import { useDirList, useMeta } from '@/queries'
 import { ApiError } from '@/api/client'
 import type { FileEntry } from '@/api/types'
 import { breadcrumbs, formatBytes, normalizePath, parentPath } from '@/lib/format'
-import {
-  STATE_FILTERS,
-  filterByRecordState,
-  stateFilterLabel,
-  type StateFilter,
-} from '@/lib/fileFilter'
+import { filterByRecordState, stateFilterLabel, type StateFilter } from '@/lib/fileFilter'
 
 const route = useRoute()
 const router = useRouter()
@@ -84,6 +79,8 @@ const sort = ref<'name' | 'mtime' | 'size'>('name')
 const order = ref<'asc' | 'desc'>('asc')
 const includeUnsupported = ref(false)
 const showCover = ref(false)
+/** 递归平铺子目录：刮削时只想按状态看文件，不关心它在哪一层 */
+const recursive = ref(false)
 /** 按刮削状态筛（纯前端：record 已随 fs/list 返回） */
 const stateFilter = ref<StateFilter>('')
 const q = ref('')
@@ -102,7 +99,14 @@ const listingQuery = computed(() => ({
   order: order.value,
   q: qDebounced.value || undefined,
   include_unsupported: includeUnsupported.value,
+  recursive: recursive.value || undefined,
 }))
+
+/** 表头排序：点列名切换字段/方向 */
+function onSortChange(payload: { sort: 'name' | 'mtime' | 'size'; order: 'asc' | 'desc' }) {
+  sort.value = payload.sort
+  order.value = payload.order
+}
 
 const { data, isFetching, error, refetch } = useDirList(listingQuery)
 
@@ -265,46 +269,6 @@ const filtered = computed(() => Boolean(stateFilter.value))
             />
           </div>
 
-          <select
-            v-model="stateFilter"
-            class="input hidden h-9 w-auto text-xs md:block"
-            :class="filtered ? 'border-primary text-primary' : ''"
-            title="按最近一次刮削结果筛列表（纯前端过滤）"
-            aria-label="按刮削状态筛选"
-          >
-            <option value="">全部状态</option>
-            <option v-for="f in STATE_FILTERS" :key="f.value" :value="f.value">{{ f.label }}</option>
-          </select>
-
-          <select
-            v-model="sort"
-            class="input hidden h-9 w-auto text-xs xl:block"
-            aria-label="排序字段"
-          >
-            <option value="name">名称</option>
-            <option value="mtime">时间</option>
-            <option value="size">大小</option>
-          </select>
-
-          <button
-            class="btn hidden h-9 w-9 px-0 xl:inline-flex"
-            :title="order === 'asc' ? '升序' : '降序'"
-            :aria-label="order === 'asc' ? '当前升序，点击改为降序' : '当前降序，点击改为升序'"
-            @click="order = order === 'asc' ? 'desc' : 'asc'"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              class="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              aria-hidden="true"
-            >
-              <path v-if="order === 'asc'" d="M8 13V3M4 7l4-4 4 4" />
-              <path v-else d="M8 3v10M4 9l4 4 4-4" />
-            </svg>
-          </button>
-
           <details class="relative">
             <summary
               class="btn h-9 w-9 list-none px-0 [&::-webkit-details-marker]:hidden"
@@ -332,6 +296,13 @@ const filtered = computed(() => Boolean(stateFilter.value))
               >
                 <input v-model="includeUnsupported" type="checkbox" class="h-4 w-4 accent-primary" />
                 显示不支持的格式
+              </label>
+              <label
+                class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink hover:bg-sunken"
+                title="把子目录里的文件递归平铺成一层（不显示子目录），便于只按刮削状态看/批处理"
+              >
+                <input v-model="recursive" type="checkbox" class="h-4 w-4 accent-primary" />
+                递归平铺子目录
               </label>
               <label
                 class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink hover:bg-sunken"
@@ -391,8 +362,15 @@ const filtered = computed(() => Boolean(stateFilter.value))
         :entries="entries"
         :active="selected?.path ?? null"
         :selected-paths="selectedPaths"
+        :sort="sort"
+        :order="order"
+        :state-filter="stateFilter"
         :show-cover="showCover"
+        :show-path="recursive"
+        :root-path="path"
         :empty-hint="filtered ? `没有「${stateFilterLabel(stateFilter)}」的文件` : undefined"
+        @sort-change="onSortChange"
+        @update:state-filter="stateFilter = $event"
         @select="selectEntry"
         @open-dir="go"
         @toggle="toggleEntry"
@@ -403,7 +381,10 @@ const filtered = computed(() => Boolean(stateFilter.value))
       <div
         class="flex h-8 shrink-0 items-center gap-3 border-t border-line bg-bg px-4 text-2xs text-ink-muted"
       >
-        <span>{{ dirCount }} 个目录 / {{ fileCount }} 个文件</span>
+        <span v-if="recursive">
+          递归平铺 · {{ fileCount }} 个文件（扫过 {{ summary?.dirs ?? 0 }} 个子目录）
+        </span>
+        <span v-else>{{ dirCount }} 个目录 / {{ fileCount }} 个文件</span>
         <span v-if="filtered" class="flex items-center gap-1 text-primary">
           只看「{{ stateFilterLabel(stateFilter) }}」· {{ totalFileCount - fileCount }} 个被筛掉
           <button

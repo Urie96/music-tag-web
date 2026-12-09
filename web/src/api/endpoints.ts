@@ -35,6 +35,8 @@ export interface ListQuery {
   order?: 'asc' | 'desc'
   q?: string
   include_unsupported?: boolean
+  /** 递归平铺子目录里的文件（目录本身不返回） */
+  recursive?: boolean
   with_record?: boolean
 }
 

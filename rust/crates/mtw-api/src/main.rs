@@ -124,6 +124,9 @@ struct ListQuery {
     q: Option<String>,
     #[serde(default)]
     include_unsupported: bool,
+    /// 递归平铺子目录里的文件（目录本身不返回）
+    #[serde(default)]
+    recursive: bool,
     #[serde(default)]
     with_record: Option<bool>,
 }
@@ -147,13 +150,20 @@ async fn list(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Response 
         order,
         query: q.q.as_deref(),
         include_unsupported: q.include_unsupported,
+        recursive: q.recursive,
         limit: 5000,
     };
     match fs::list(&st.lib, &q.path, &opts) {
         Ok(mut out) => {
             // 附上每个文件最近一次处理记录（角标）
             if q.with_record.unwrap_or(true) {
-                let mut records = st.store.records_in_dir(&out.path).unwrap_or_default();
+                // 平铺时文件散在各个子目录里，按「本层」查不到，得按具体路径批量取
+                let mut records = if q.recursive {
+                    let paths: Vec<String> = out.ids.keys().cloned().collect();
+                    st.store.records_for(&paths).unwrap_or_default()
+                } else {
+                    st.store.records_in_dir(&out.path).unwrap_or_default()
+                };
                 // 文件被 `mv` 走了：没记录的条目按「身份」去认领旧记录（D33）。
                 // 这是 GET 里唯一的写操作，幂等且不丢信息（只改主键），见 API 文档 D5 例外。
                 let orphans: std::collections::HashMap<_, _> = out

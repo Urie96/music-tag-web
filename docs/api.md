@@ -386,6 +386,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 | `order` | enum | `asc` | `asc`\|`desc` |
 | `q` | str | null | 文件名包含过滤，大小写不敏感（服务端过滤，便于大目录） |
 | `include_unsupported` | bool | `false` | 是否返回不在 `allow_ext` 内的文件（wma/tta、封面图、其它杂文件）；这类项 `supported:false` |
+| `recursive` | bool | `false` | **递归平铺**：把子目录里的音频文件铺到一层返回，目录本身不出现（刮削时只关心文件状态，不关心它在哪一层）；`summary.dirs` 变成「扫过的子目录数」 |
 | `with_record` | bool | `true` | 是否附带 `record`（其为 false 可省一次查询） |
 
 响应：
@@ -404,6 +405,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 - `sort=name` 使用**自然排序**（数字段按数值比较），且大小写、繁简不做变换（避免旧代码 `encode('gbk')` 排序的不可移植性与 `10 < 9` 问题）。
 - 目录恒排在文件之前；排序稳定（同键按 `name` 兜底）。
 - 单目录条目数 > 5000 时返回 `truncated: true` 并截断（避免 NAS 上的巨型目录拖死 UI）。
+- `recursive=true` 时条目全是 `kind:"file"`，`path` 仍是相对曲库根的完整路径（前端自己截出相对目录显示）；`q` 只匹配**文件名**；`limit` 限制的是整棵子树，超出置 `truncated`。
 - `record` 附带时会顺带做一次**认领**：目录里没有记录的条目会按文件身份（D33）去找「旧路径已消失」的记录并把主键改过来 —— 文件被 `mv` 走后角标仍能亮。这是本接口唯一的写操作，幂等；全库兜底用 `POST /records/reconcile`（§3.20）。
 - **按刮削状态筛在前端做**（`web/src/lib/fileFilter.ts`），服务端不额外加参数：`record` 本来就在响应里，`ok|failed|skipped` 有记录即匹配，`none` 表示没有 `record`（从没刮过）；目录始终保留。需要跨目录按状态查全局记录时用 `GET /records?state=`（§3.17）。
 

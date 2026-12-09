@@ -5,7 +5,10 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import RecordBadge from '@/components/RecordBadge.vue'
 import { coverUrl } from '@/api/endpoints'
 import type { FileEntry } from '@/api/types'
-import { formatBytes, formatDateTime } from '@/lib/format'
+import { formatBytes, formatDateTime, relativeDir } from '@/lib/format'
+import { STATE_FILTERS, type StateFilter } from '@/lib/fileFilter'
+
+export type SortField = 'name' | 'mtime' | 'size'
 
 const props = defineProps<{
   entries: FileEntry[]
@@ -13,10 +16,19 @@ const props = defineProps<{
   active: string | null
   /** 多选的路径集合（批量/作业/整理的对象） */
   selectedPaths: string[]
+  /** 当前排序：点表头列名切换，方向箭头也在列名后面 */
+  sort?: SortField
+  order?: 'asc' | 'desc'
+  /** 刮削状态筛选（表头「状态」列里） */
+  stateFilter?: StateFilter
   /** 显示内嵌封面缩略图（大目录会触发 N 次 /cover 请求，默认关） */
   showCover?: boolean
   /** 空列表时的提示文案（默认「此目录没有可显示的文件」，被筛选掏空时换成别的） */
   emptyHint?: string
+  /** 平铺模式：在文件名前带上相对目录，否则同名文件分不清在哪 */
+  showPath?: boolean
+  /** 平铺的根（`showPath` 时用来算相对目录） */
+  rootPath?: string
 }>()
 
 const emit = defineEmits<{
@@ -24,7 +36,29 @@ const emit = defineEmits<{
   openDir: [path: string]
   toggle: [entry: FileEntry, shift: boolean]
   toggleAll: []
+  'sort-change': [payload: { sort: SortField; order: 'asc' | 'desc' }]
+  'update:stateFilter': [value: StateFilter]
 }>()
+
+/** 点列名：同一列切升降序，换列则从升序开始 */
+function toggleSort(field: SortField) {
+  const same = props.sort === field
+  emit('sort-change', {
+    sort: field,
+    order: same && props.order === 'asc' ? 'desc' : 'asc',
+  })
+}
+
+/** 平铺模式下文件名所在的相对目录（不含文件名）；空串表示就在根上 */
+function relDir(entry: FileEntry) {
+  return relativeDir(entry.path, props.rootPath ?? '')
+}
+
+/** 当前列的方向箭头：未激活的列不显示 */
+function arrow(field: SortField) {
+  if (props.sort !== field) return ''
+  return props.order === 'desc' ? '↓' : '↑'
+}
 
 const scrollRef = ref<HTMLDivElement | null>(null)
 /** 与模板里的行高保持一致（44px = 14px 正文 + 舒适点击区） */
@@ -88,10 +122,39 @@ function rowClass(entry: FileEntry) {
         aria-label="全选本页"
         @change="emit('toggleAll')"
       />
-      <span class="min-w-0 max-w-[32rem] flex-1">名称</span>
-      <span class="ml-auto w-24 text-right">大小</span>
-      <span class="w-36 text-right">修改时间</span>
-      <span class="w-20 text-right">状态</span>
+      <span class="min-w-0 max-w-[32rem] flex-1">
+        <button
+          class="inline-flex items-center gap-0.5 rounded px-1 py-0.5 transition-colors duration-100 hover:bg-sunken hover:text-ink"
+          :title="sort === 'name' && order === 'asc' ? '按名称降序' : '按名称升序'"
+          @click="toggleSort('name')"
+        >名称<span v-if="arrow('name')" class="text-[10px] leading-none">{{ arrow('name') }}</span></button>
+      </span>
+      <button
+        class="ml-auto inline-flex w-24 shrink-0 items-center justify-end gap-0.5 rounded px-1 py-0.5 transition-colors duration-100 hover:bg-sunken hover:text-ink"
+        :title="sort === 'size' && order === 'asc' ? '按大小降序' : '按大小升序'"
+        @click="toggleSort('size')"
+      >大小<span v-if="arrow('size')" class="text-[10px] leading-none">{{ arrow('size') }}</span></button>
+      <button
+        class="inline-flex w-36 shrink-0 items-center justify-end gap-0.5 rounded px-1 py-0.5 transition-colors duration-100 hover:bg-sunken hover:text-ink"
+        :title="sort === 'mtime' && order === 'asc' ? '按修改时间降序' : '按修改时间升序'"
+        @click="toggleSort('mtime')"
+      >修改时间<span v-if="arrow('mtime')" class="text-[10px] leading-none">{{ arrow('mtime') }}</span></button>
+      <span class="flex w-24 shrink-0 items-center justify-end gap-1">
+        <span class="shrink-0">状态</span>
+        <select
+          :value="stateFilter ?? ''"
+          class="input h-6 w-full min-w-0 px-1 py-0 text-2xs font-normal"
+          :class="stateFilter ? 'border-primary text-primary' : ''"
+          title="按刮削状态筛选（纯前端过滤）"
+          aria-label="按刮削状态筛选"
+          @change="
+            emit('update:stateFilter', ($event.target as HTMLSelectElement).value as StateFilter)
+          "
+        >
+          <option value="">全部</option>
+          <option v-for="f in STATE_FILTERS" :key="f.value" :value="f.value">{{ f.label }}</option>
+        </select>
+      </span>
     </div>
 
     <div ref="scrollRef" class="min-h-0 flex-1 overflow-auto">
@@ -182,7 +245,9 @@ function rowClass(entry: FileEntry) {
             </svg>
 
             <span class="min-w-0 max-w-[32rem] flex-1 truncate">
-              {{ entries[item.index]!.name }}
+              <span v-if="showPath && relDir(entries[item.index]!)" class="text-ink-faint"
+                >{{ relDir(entries[item.index]!) }}/</span
+              >{{ entries[item.index]!.name }}
             </span>
 
             <span class="ml-auto w-24 shrink-0 text-right text-2xs tabular-nums text-ink-faint">
@@ -195,7 +260,7 @@ function rowClass(entry: FileEntry) {
             <span class="w-36 shrink-0 text-right text-2xs tabular-nums text-ink-faint">
               {{ formatDateTime(entries[item.index]!.mtime) }}
             </span>
-            <span class="flex w-20 shrink-0 justify-end">
+            <span class="flex w-24 shrink-0 justify-end">
               <RecordBadge :record="entries[item.index]!.record" />
             </span>
           </div>

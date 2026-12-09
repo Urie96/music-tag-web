@@ -73,7 +73,9 @@ pub struct ListOptions<'a> {
     pub order: Order,
     pub query: Option<&'a str>,
     pub include_unsupported: bool,
-    /// 单目录条目上限（超出置 `truncated`）
+    /// 递归平铺：把子目录里的文件全铺到一层（目录本身不返回），便于按状态批量刮削
+    pub recursive: bool,
+    /// 单目录（递归时是整棵子树）条目上限（超出置 `truncated`）
     pub limit: usize,
 }
 
@@ -84,6 +86,7 @@ impl Default for ListOptions<'_> {
             order: Order::Asc,
             query: None,
             include_unsupported: false,
+            recursive: false,
             limit: 5000,
         }
     }
@@ -105,6 +108,9 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
     let dir = library.resolve_existing(rel)?;
     if !dir.is_dir() {
         return Err(CoreError::PathNotDir);
+    }
+    if opts.recursive {
+        return list_flat(library, &dir, opts);
     }
     let query = opts.query.map(|q| q.to_lowercase());
     let mut dirs: Vec<FileEntry> = Vec::new();
@@ -179,6 +185,88 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
         entries,
         ids,
         dirs: dirs_n,
+        files: files_n,
+        bytes: total_bytes,
+        truncated,
+    })
+}
+
+/// 递归平铺：把 `dir` 下所有子目录里的音频文件铺到一层。
+///
+/// 目录本身不进结果（平铺的意义就是「不关心在哪个子文件夹」）；`q` 仍然只匹配文件名，
+/// `summary.dirs` 是扫描到的子目录数。超过 `limit` 就截断并置 `truncated`。
+fn list_flat(library: &Library, dir: &Path, opts: &ListOptions) -> Result<ListResult> {
+    let query = opts.query.map(|q| q.to_lowercase());
+    let mut files: Vec<FileEntry> = Vec::new();
+    let mut ids: HashMap<String, FileIdentity> = HashMap::new();
+    let mut total_bytes = 0u64;
+    let mut dirs_seen = 0usize;
+    let mut truncated = false;
+
+    let mut stack = vec![dir.to_path_buf()];
+    'walk: while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let abs = entry.path();
+            if meta.is_dir() {
+                dirs_seen += 1;
+                stack.push(abs);
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(q) = &query {
+                if !name.to_lowercase().contains(q) {
+                    continue;
+                }
+            }
+            let ext = abs
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase());
+            let supported = ext
+                .as_deref()
+                .map(|e| crate::tags::ALLOW_EXT.contains(&e))
+                .unwrap_or(false);
+            if !supported && !opts.include_unsupported {
+                continue;
+            }
+            let item = FileEntry {
+                name,
+                path: library.relative(&abs),
+                kind: "file",
+                size_bytes: Some(meta.len()),
+                mtime: fmt_time(meta.modified().ok()),
+                ext,
+                supported,
+                child_count: None,
+                record: None,
+            };
+            total_bytes += meta.len();
+            ids.insert(item.path.clone(), FileIdentity::from_metadata(&meta));
+            files.push(item);
+            if files.len() > opts.limit {
+                truncated = true;
+                break 'walk;
+            }
+        }
+    }
+
+    sort_entries(&mut files, opts);
+    let files_n = files.len().min(opts.limit);
+    files.truncate(opts.limit);
+
+    Ok(ListResult {
+        path: library.relative(dir),
+        parent: dir
+            .parent()
+            .filter(|p| p.starts_with(library.root()))
+            .map(|p| library.relative(p)),
+        entries: files,
+        ids,
+        dirs: dirs_seen,
         files: files_n,
         bytes: total_bytes,
         truncated,
@@ -284,5 +372,77 @@ mod tests {
     #[test]
     fn time_format() {
         assert_eq!(fmt_time(Some(SystemTime::UNIX_EPOCH)), "1970-01-01T00:00:00Z");
+    }
+
+    fn tmp_lib(files: &[&str]) -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        for rel in files {
+            let p = dir.path().join(rel.trim_start_matches('/'));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        let lib = Library::new(dir.path().to_path_buf(), "测试库".to_string()).unwrap();
+        (dir, lib)
+    }
+
+    #[test]
+    fn recursive_flat_lists_nested_files_only() {
+        let (_d, lib) = tmp_lib(&[
+            "/a.flac",
+            "/sub/b.flac",
+            "/sub/deep/c.mp3",
+            "/sub/deep/cover.jpg",
+            "/other/t.txt",
+        ]);
+
+        let flat = list(
+            &lib,
+            "/",
+            &ListOptions {
+                recursive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = flat.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["a.flac", "b.flac", "c.mp3"], "只平铺音频文件，不含目录");
+        assert!(flat.entries.iter().all(|e| e.kind == "file"));
+        assert_eq!(flat.dirs, 3, "扫描到的子目录数");
+        assert_eq!(flat.ids.len(), 3, "身份要跟着平铺结果一起给出");
+        assert!(!flat.truncated);
+
+        // 非递归时只看到本层
+        let plain = list(&lib, "/", &ListOptions::default()).unwrap();
+        assert_eq!(plain.entries.len(), 3, "a.flac + sub/ + other/");
+    }
+
+    #[test]
+    fn recursive_flat_respects_limit_and_query() {
+        let (_d, lib) = tmp_lib(&["/a/1.flac", "/a/2.flac", "/a/3.flac"]);
+        let out = list(
+            &lib,
+            "/a",
+            &ListOptions {
+                recursive: true,
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.entries.len(), 2);
+        assert!(out.truncated, "超出上限要置 truncated");
+
+        let q = list(
+            &lib,
+            "/a",
+            &ListOptions {
+                recursive: true,
+                query: Some("2"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(q.entries.len(), 1);
+        assert_eq!(q.entries[0].name, "2.flac");
     }
 }
