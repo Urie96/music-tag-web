@@ -6,6 +6,7 @@
 
 pub mod cover;
 mod flac_meta;
+mod id3_repair;
 mod write;
 
 use std::path::Path;
@@ -57,10 +58,7 @@ pub fn read(path: &Path) -> Result<Tags> {
     if !is_supported(path) {
         return Err(CoreError::UnsupportedFormat);
     }
-    let tagged = Probe::open(path)
-        .map_err(|e| CoreError::TagRead(e.to_string()))?
-        .read()
-        .map_err(|e| CoreError::TagRead(e.to_string()))?;
+    let (tagged, mut warnings) = probe_with_repair(path)?;
 
     let ft = tagged.file_type();
     let props = tagged.properties();
@@ -73,7 +71,6 @@ pub fn read(path: &Path) -> Result<Tags> {
         .and_then(|m| m.modified().ok());
     let mtime = crate::fs::fmt_time(mtime);
 
-    let mut warnings = Vec::new();
     let mut set = crate::model::TagSet::default();
 
     if let Some(tag) = tag {
@@ -110,6 +107,44 @@ pub fn read(path: &Path) -> Result<Tags> {
         warnings,
         mtime,
     })
+}
+
+/// 解析容器；失败时若错误链点名了损坏的 ID3v2 帧，先摘掉再重试（D34）。
+///
+/// 返回 `(容器, warnings)`；`warnings` 里是修复说明，直接回给前端。
+pub(crate) fn probe_with_repair(path: &Path) -> Result<(lofty::file::TaggedFile, Vec<String>)> {
+    match read_tagged(path) {
+        Ok(t) => Ok((t, Vec::new())),
+        Err(chain) => {
+            let ids = id3_repair::frame_ids_in(&chain);
+            let repaired = if ids.is_empty() {
+                None
+            } else {
+                id3_repair::repair_id3v2(path, &ids)?
+            };
+            let Some(repaired) = repaired else {
+                return Err(CoreError::TagRead(chain));
+            };
+            let tagged = read_tagged(path).map_err(CoreError::TagRead)?;
+            let mut dropped = repaired.dropped;
+            dropped.sort();
+            dropped.dedup();
+            Ok((
+                tagged,
+                vec![format!(
+                    "标签里有 {} 个损坏的帧（{}），已摘除并修复文件",
+                    dropped.len(),
+                    dropped.join("、")
+                )],
+            ))
+        }
+    }
+}
+
+/// `Probe` + `read`，失败时给出完整错误链（而不是只有最外层那句话）。
+fn read_tagged(path: &Path) -> std::result::Result<lofty::file::TaggedFile, String> {
+    let probe = Probe::open(path).map_err(|e| crate::error::chain(&e))?;
+    probe.read().map_err(|e| crate::error::chain(&e))
 }
 
 /// 从具体的 `Tag` 抽成 `TagSet`（`read()` 与 FLAC 的 ID3v2 迁移共用同一套取值规则）。

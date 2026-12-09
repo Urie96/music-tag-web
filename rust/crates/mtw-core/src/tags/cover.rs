@@ -73,10 +73,8 @@ fn read_ape_item(path: &Path) -> Option<Vec<u8>> {
 
 /// 直接从路径取封面字节（HTTP 层用）。
 pub fn load(path: &Path) -> Result<Option<Vec<u8>>> {
-    let tagged = lofty::probe::Probe::open(path)
-        .map_err(|e| crate::error::CoreError::TagRead(e.to_string()))?
-        .read()
-        .map_err(|e| crate::error::CoreError::TagRead(e.to_string()))?;
+    // 共用带自愈的解析：坏标签的文件在取封面时也会被顺手修好（D34）
+    let (tagged, _) = crate::tags::probe_with_repair(path)?;
     let ft = tagged.file_type();
     Ok(extract(path, ft, &tagged))
 }

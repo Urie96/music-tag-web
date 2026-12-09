@@ -1,5 +1,23 @@
 //! 统一错误类型与 HTTP 映射（错误码表见 `docs/api.md` §6）。
 
+/// 把错误链拼成一行：`failed to parse Mpeg file: failed to parse Id3v2 tag: ...`。
+///
+/// thiserror 的 `Display` 只给最外层那句话，排查时看不见真正原因
+/// （`failed to parse Mpeg file` 背后可能是某个 ID3v2 帧内容过短）。
+pub fn chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut src = e.source();
+    while let Some(s) = src {
+        let text = s.to_string();
+        if !text.is_empty() {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        src = s.source();
+    }
+    out
+}
+
 
 pub use crate::model::{ErrorBody, ErrorDetail};
 
