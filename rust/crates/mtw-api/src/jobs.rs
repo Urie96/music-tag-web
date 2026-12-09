@@ -4,6 +4,7 @@
 //! 取消用 `AtomicBool`，已开始的单个文件允许跑完（文档语义）。
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -135,6 +136,12 @@ pub fn spawn_autotag(
                     };
                     let outcome = autotag::run_file(&abs, &rel, &cfg).await;
                     let matched = outcome.matched.clone();
+                    // 模板改名后 record 跟到新路径（job_item 仍用提交时的 rel，那是本次作业的键）
+                    let record_path = outcome
+                        .renamed_to
+                        .as_deref()
+                        .map(|p| library.relative(Path::new(p)))
+                        .unwrap_or_else(|| rel.clone());
                     record_item(
                         &store,
                         &hub,
@@ -147,9 +154,12 @@ pub fn spawn_autotag(
                         matched,
                         outcome.message.as_deref(),
                     );
-                    // 单文件记录（供 fs/list 角标）
+                    // 单文件记录（供 fs/list 角标）：先搬旧行，再写本次结果
+                    if record_path != rel {
+                        let _ = store.rename_record(&rel, &record_path);
+                    }
                     let _ = store.upsert_record(
-                        &rel,
+                        &record_path,
                         outcome.state,
                         outcome.source.as_deref(),
                         outcome.message.as_deref(),
@@ -251,7 +261,17 @@ pub fn spawn_batch(
                             match mtw_core::tags::write(&abs, &req, &cover) {
                                 Ok(r) => {
                                     if !spec.dry_run {
-                                        let _ = store.upsert_record(&rel, "ok", None, None);
+                                        let record_path = r
+                                            .renamed_to
+                                            .as_deref()
+                                            .map(|p| library.relative(Path::new(p)))
+                                            .unwrap_or_else(|| rel.clone());
+                                        // 先搬旧行，再写本次结果
+                                        if record_path != rel {
+                                            let _ = store.rename_record(&rel, &record_path);
+                                        }
+                                        let _ =
+                                            store.upsert_record(&record_path, "ok", None, None);
                                     }
                                     let msg = if r.warnings.is_empty() {
                                         None

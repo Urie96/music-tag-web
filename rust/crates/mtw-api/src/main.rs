@@ -239,10 +239,18 @@ async fn put_tags(
     match mtw_core::tags::write(&abs, &req, &action) {
         Ok(mut report) => {
             report.path = st.lib.relative(&abs);
-            let _ = st.store.upsert_record(&report.path, "ok", None, None);
-            if let Some(renamed) = report.renamed_to.clone() {
-                report.renamed_to = Some(st.lib.relative(PathBuf::from(renamed).as_path()));
+            // 模板改名后记录要跟着文件走，否则新路径上没角标、旧路径留一条 missing
+            let renamed = report
+                .renamed_to
+                .clone()
+                .map(|p| st.lib.relative(PathBuf::from(p).as_path()));
+            let record_path = renamed.clone().unwrap_or_else(|| report.path.clone());
+            // 先把旧行搬到新路径（否则 rename 会用旧内容覆盖刚写的状态），再写本次结果
+            if record_path != report.path {
+                let _ = st.store.rename_record(&report.path, &record_path);
             }
+            let _ = st.store.upsert_record(&record_path, "ok", None, None);
+            report.renamed_to = renamed;
             Json::<WriteReport>(report).into_response()
         }
         Err(e) => fail(e, Some(body.path)),
@@ -965,8 +973,19 @@ async fn tidy(State(st): State<Shared>, Json(body): Json<TidyBody>) -> Response 
         dry_run: body.dry_run,
         on_conflict: Conflict::parse(body.on_conflict.as_deref().unwrap_or("suffix")),
     };
+    let dry_run = req.dry_run;
     match mtw_core::tidy::tidy(&st.lib, &req) {
-        Ok(report) => Json(report).into_response(),
+        Ok(report) => {
+            // 移动的每个文件把记录搬到新路径；dry_run 时文件没动，别改记录
+            if !dry_run {
+                for m in &report.moves {
+                    if m.status == "ok" {
+                        let _ = st.store.rename_record(&m.from, &m.to);
+                    }
+                }
+            }
+            Json(report).into_response()
+        }
         Err(e) => fail(e, None),
     }
 }

@@ -106,6 +106,44 @@ impl Store {
         Ok(())
     }
 
+    /// 文件被改名/移动后，把它的记录搬到新路径。
+    ///
+    /// 旧行不存在时直接返回（不在目标路径上凭空造一条 `ok`）；目标路径上已有记录时
+    /// 以旧行为准覆盖（旧行代表文件的真实历史）。调用方应在搬完之后再 `upsert_record`
+    /// 写本次结果，否则旧内容会盖掉刚写入的状态。
+    pub fn rename_record(&self, from: &str, to: &str) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let now = crate::now_rfc3339();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(io_err)?;
+        let old: Option<(String, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT state, source, message FROM record WHERE path = ?1",
+                params![from],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(io_err)?;
+        let Some((state, source, message)) = old else {
+            return Ok(());
+        };
+        tx.execute(
+            "INSERT INTO record(path, state, source, message, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET
+               state=excluded.state, source=excluded.source,
+               message=excluded.message, updated_at=excluded.updated_at",
+            params![to, state, source, message, now],
+        )
+        .map_err(io_err)?;
+        tx.execute("DELETE FROM record WHERE path = ?1", params![from])
+            .map_err(io_err)?;
+        tx.commit().map_err(io_err)?;
+        Ok(())
+    }
+
     /// 给目录列表批量取记录（避免 N+1）。
     pub fn records_in_dir(&self, dir_prefix: &str) -> Result<HashMap<String, Record>> {
         let conn = self.lock()?;
@@ -494,6 +532,27 @@ mod tests {
         st.upsert_record("/a/x.flac", "skipped", None, None).unwrap();
         let map = st.records_in_dir("/a").unwrap();
         assert_eq!(map["/a/x.flac"].state, "skipped");
+    }
+
+    #[test]
+    fn rename_record_moves_row() {
+        let st = Store::open_memory().unwrap();
+
+        // 没有旧行 → 什么都不做
+        st.rename_record("/a/none.flac", "/b/none.flac").unwrap();
+        assert!(st.records_in_dir("/b").unwrap().is_empty());
+
+        st.upsert_record("/a/x.flac", "ok", Some("netease"), None).unwrap();
+        st.rename_record("/a/x.flac", "/b/x.flac").unwrap();
+
+        assert!(st.records_in_dir("/a").unwrap().is_empty(), "旧行应被删掉");
+        let map = st.records_in_dir("/b").unwrap();
+        assert_eq!(map["/b/x.flac"].state, "ok");
+        assert_eq!(map["/b/x.flac"].source.as_deref(), Some("netease"));
+
+        // 同一路径 rename 是空操作
+        st.rename_record("/b/x.flac", "/b/x.flac").unwrap();
+        assert_eq!(st.records_in_dir("/b").unwrap().len(), 1);
     }
 
     #[test]

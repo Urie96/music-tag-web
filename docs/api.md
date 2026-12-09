@@ -327,6 +327,18 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 
 以 **path** 为主键（唯一）。旧代码以 `parent_path + filename` 为键，文件改名后记录变孤儿 —— v1 在重命名时同步更新记录的主键（§11-D8）。
 
+会迁移记录主键的路径（`Store::rename_record`：同一事务里写新行 + 删旧行）：
+
+| 触发 | 位置 |
+|---|---|
+| `PUT /tags` 按模板改名 | `main.rs` 写标签后 |
+| 批量写作业按模板改名 | `jobs.rs` 批量写 |
+| 自动刮削作业按模板改名 | `jobs.rs` autotag |
+| `POST /tidy` 移动文件（`status:"ok"` 的每个 `move`） | `main.rs` tidy 后 |
+
+顺序固定为「先搬旧行、再写本次结果」，否则搬旧行会用旧内容覆盖刚写入的状态。`dry_run` 不迁移。
+应用**外**的改名/移动无法感知，仍按 `missing=true` 提示（D24）。
+
 ---
 
 ## 3. 接口
@@ -841,6 +853,7 @@ data: {"state":"done","finished_at":"2024-05-01T12:05:00Z"}
 
 规则：
 - **只移动不改名**（与旧行为一致）。
+- 移动成功后同步迁移 `record` 主键（`status:"ok"` 的每个 move）；`dry_run` 不动记录。
 - 目录名同样做非法字符清洗；`/` 在目录名中替换为 `_`。
 - 空值 → 使用 `unknown` 占位。
 - 冲突时按 `on_conflict` 处理：`skip` 跳过、`suffix` 加 ` (2)`、`fail` 整批中止并回滚已移动文件（`moves` 里 `status:"rolled_back"`）。实测 `suffix` 生成 `mp3 (2).mp3` 且原文件不受影响。
@@ -1186,7 +1199,7 @@ total = title_score + artist_score + album_score
 | **D5** | `GET` 永不产生副作用 | 旧 `TaskSerializer.to_representation` 在只读列表里 `Task.objects.filter(...).delete()` |
 | **D6** | 重命名/整理冲突时**绝不覆盖**，默认 `fail`/`suffix` | 旧 `os.rename`/`shutil.move` 在 POSIX 上静默覆盖同名文件，属数据丢失 |
 | **D7** | 单源失败显式上报（`sources[].ok=false`） | 旧 `except: return []` 让"网络故障"与"没搜到"不可区分，用户无从排查 |
-| **D8** | 记录主键用 path，重命名时同事务更新 | 旧实现按 `parent_path+filename`，改名后记录成孤儿，列表角标错乱 |
+| **D8** | 记录主键用 path，重命名时同事务更新 | 旧实现按 `parent_path+filename`，改名后记录成孤儿，列表角标错乱。v1 把「写新行 + 删旧行」封在 `Store::rename_record` 的一个事务里，`PUT /tags`、批量写、autotag、`tidy` 四处改名/移动都调它；应用外的改名仍靠 `missing=true`（D24） |
 | **D9** | 歌词只返回归一化 LRC | 旧酷狗 KRC 原文（base64/XML）被直接写进 `lyrics` 标签，等于往用户文件里写乱码 |
 | **D10** | **wma / tta 均不支持**（读也不做） | 核实后的事实：① tta 在旧代码里**本来就不能用** —— `component/music_tag/__init__.py:62` 的模块列表没有 `tta`，mutagen 的 `TTA` 类无对应 `AudioFile` 子类，`load_file()` 直接抛 `NotImplementedError`，却仍被写进 `ALLOW_TYPE`（列表里看得见、点一下就报错）；② wma 旧代码是可写的（`component/music_tag/asf.py`），但已确认自用曲库无此格式，不值得为它引入 ffmpeg 子进程 + 整文件重封装。因此两者一律不解析、不写入；若将来真遇到，按 D16 的升级路径处理。 |
 | **D11** | 去掉 Mako，模板只支持 `${var}` 单层替换 | 为 7 个变量引入模板引擎，且未定义变量会抛异常中断整批写入 |
