@@ -122,3 +122,40 @@ describe('EditPanel', () => {
     expect((wrapper.find('#tag-title').element as HTMLInputElement).value).toBe('稻香')
   })
 })
+
+describe('改动预览', () => {
+  it('逐字段显示「旧值 → 新值」，而不是只报字段名', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.find('#tag-title').setValue('稻香 (Live)')
+    await flushPromises()
+
+    const box = wrapper.find('[data-test="diff-preview"]').text()
+    expect(box).toContain('标题')
+    expect(box).toContain('稻香')
+    expect(box).toContain('稻香 (Live)')
+    expect(box).toContain('→')
+    // 没改的字段不出现
+    expect(box).not.toContain('专辑艺术家')
+  })
+
+  it('清空字段显示「（空）」，歌词只给行数摘要', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.find('#tag-album').setValue('')
+    await wrapper.find('#tag-lyrics').setValue('[00:01.00] 第一行\n[00:05.00] 第二行')
+    await flushPromises()
+
+    const box = wrapper.find('[data-test="diff-preview"]').text()
+    expect(box).toContain('（空）')
+    expect(box).toContain('2 行')
+  })
+
+  it('没改动时不显示预览框', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.find('[data-test="diff-preview"]').exists()).toBe(false)
+  })
+})

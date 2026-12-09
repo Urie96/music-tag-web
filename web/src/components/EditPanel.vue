@@ -11,7 +11,7 @@ import { ApiError } from '@/api/client'
 import type { Candidate, CoverRef, TagsWriteRequest, TagsWriteResult } from '@/api/types'
 import { TAG_FIELDS, draftFromTags, emptyDraft, type TagDraft } from '@/lib/tagFields'
 import { applyCandidateToDraft, patchFromDraft, patchSize } from '@/lib/tagPatch'
-import { formatBytes, formatDuration } from '@/lib/format'
+import { baseName, formatBytes, formatDuration } from '@/lib/format'
 
 const props = defineProps<{ path: string }>()
 
@@ -35,6 +35,76 @@ const cacheBust = ref(String(Date.now()))
 /** 最近一次 dry_run 预览结果，与它对应的请求指纹 */
 const lastPreview = ref<TagsWriteResult | null>(null)
 const previewKey = ref<string | null>(null)
+
+/* ---- 改动预览：面板里同时有「当前值」和「草稿」，diff 自己算，不必让后端返回 ---- */
+
+/** 「（空）」比空白更能说明「这里会被清空」 */
+function shown(value: string): string {
+  return value.trim() === '' ? '（空）' : value
+}
+
+/** 歌词只给行数 + 首行摘要，别整段铺出来 */
+function summarizeLyrics(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (!lines.length) return '（空）'
+  const head = lines[0]!.length > 24 ? `${lines[0]!.slice(0, 24)}…` : lines[0]!
+  return `${lines.length} 行 · ${head}`
+}
+
+export interface DiffRow {
+  key: string
+  label: string
+  from: string
+  to: string
+}
+
+const beforeDraft = computed(() => (tags.value ? draftFromTags(tags.value) : null))
+
+const fieldDiff = computed<DiffRow[]>(() => {
+  const before = beforeDraft.value
+  if (!before) return []
+  const rows: DiffRow[] = []
+  for (const f of TAG_FIELDS) {
+    const from = before[f.key]
+    const to = draft.value[f.key]
+    if (from === to) continue
+    rows.push({ key: f.key, label: f.label, from: shown(from), to: shown(to) })
+  }
+  if (before.lyrics !== draft.value.lyrics) {
+    rows.push({
+      key: 'lyrics',
+      label: '歌词',
+      from: summarizeLyrics(before.lyrics),
+      to: summarizeLyrics(draft.value.lyrics),
+    })
+  }
+  return rows
+})
+
+/** 封面改动：keep 时返回 null；否则给「当前封面 → 新封面 / 移除」 */
+const coverDiff = computed(() => {
+  if (coverRef.value.kind === 'keep') return null
+  const from = info.value?.cover?.thumb_url ?? null
+  if (coverRef.value.kind === 'remove') return { from, to: null, label: '移除封面' }
+  const to =
+    coverRef.value.kind === 'url'
+      ? coverRef.value.url
+      : `/api/v1/covers/${encodeURIComponent(coverRef.value.id)}`
+  return { from, to, label: '' }
+})
+
+/** 改名只有后端算得出来（模板变量要用「写入后的值」），预览过才有具体名字 */
+const renameDiff = computed(() => {
+  if (!rename.value) return null
+  const target = lastPreview.value?.renamed_to
+  return {
+    from: info.value?.filename ?? '',
+    to: target ? baseName(target) : null,
+  }
+})
 
 // 读到标签（含写入后重新拉取）就重置草稿
 watch(
@@ -281,6 +351,7 @@ const lyricStats = computed(() => {
           </summary>
           <div class="space-y-1.5 p-3 pt-0">
             <textarea
+              id="tag-lyrics"
               v-model="draft.lyrics"
               rows="14"
               class="textarea resize-y font-mono text-xs leading-relaxed"
@@ -318,23 +389,55 @@ const lyricStats = computed(() => {
       <p v-if="errorText" class="text-xs text-danger">{{ errorText }}</p>
       <p v-if="actionNotice" class="text-xs text-ok">{{ actionNotice }}</p>
 
+      <!-- 改动预览：逐字段「旧值 → 新值」，点过「预览」再补上后端校验过的改名结果 -->
       <div
-        v-if="lastPreview"
-        class="max-h-32 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-3 text-xs"
+        v-if="hasChanges"
+        data-test="diff-preview"
+        class="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-3 text-xs"
       >
         <p class="text-ink-muted">
-          预览（未落盘）{{ lastPreview.renamed_to ? ` · 将重命名为 ${lastPreview.renamed_to}` : '' }}
+          {{ lastPreview ? '预览（未落盘，后端已校验）' : '将写入的改动' }}
         </p>
-        <p v-if="lastPreview.written?.length" class="text-primary">
-          + {{ lastPreview.written.join(', ') }}
-        </p>
-        <p v-if="lastPreview.cleared?.length" class="text-danger">
-          − {{ lastPreview.cleared.join(', ') }}
-        </p>
-        <p v-if="lastPreview.unchanged?.length" class="text-ink-faint">
-          = {{ lastPreview.unchanged.join(', ') }}
-        </p>
-        <p v-for="(w, i) in lastPreview.warnings ?? []" :key="i" class="text-warn">{{ w }}</p>
+
+        <div v-for="row in fieldDiff" :key="row.key" class="flex items-baseline gap-1.5">
+          <span class="w-16 shrink-0 text-ink-muted">{{ row.label }}</span>
+          <span class="min-w-0 flex-1 truncate text-ink-faint" :title="row.from">{{ row.from }}</span>
+          <span class="shrink-0 text-ink-faint">→</span>
+          <span class="min-w-0 flex-1 truncate text-primary" :title="row.to">{{ row.to }}</span>
+        </div>
+
+        <div v-if="coverDiff" class="flex items-center gap-1.5">
+          <span class="w-16 shrink-0 text-ink-muted">封面</span>
+          <img
+            v-if="coverDiff.from"
+            :src="coverDiff.from"
+            alt=""
+            class="h-8 w-8 shrink-0 rounded border border-line object-cover"
+          />
+          <span v-else class="h-8 w-8 shrink-0 rounded border border-dashed border-line" />
+          <span class="shrink-0 text-ink-faint">→</span>
+          <span v-if="coverDiff.label" class="text-danger">{{ coverDiff.label }}</span>
+          <img
+            v-else-if="coverDiff.to"
+            :src="coverDiff.to"
+            alt=""
+            class="h-8 w-8 shrink-0 rounded border border-line object-cover"
+            referrerpolicy="no-referrer"
+          />
+          <span v-else class="h-8 w-8 shrink-0 rounded border border-dashed border-line" />
+        </div>
+
+        <div v-if="renameDiff" class="flex items-baseline gap-1.5">
+          <span class="w-16 shrink-0 text-ink-muted">文件名</span>
+          <span class="min-w-0 flex-1 truncate text-ink-faint">{{ renameDiff.from }}</span>
+          <span class="shrink-0 text-ink-faint">→</span>
+          <span v-if="renameDiff.to" class="min-w-0 flex-1 truncate text-primary">
+            {{ renameDiff.to }}
+          </span>
+          <span v-else class="text-ink-muted">按模板重命名（点「预览」看结果）</span>
+        </div>
+
+        <p v-for="(w, i) in lastPreview?.warnings ?? []" :key="i" class="text-warn">{{ w }}</p>
       </div>
 
       <div class="flex items-center gap-1.5">
