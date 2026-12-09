@@ -139,7 +139,6 @@ curl -X PUT localhost:8080/api/v1/tags -H 'content-type: application/json' -d "{
             \"year\":2008,\"track_number\":\"1/10\",\"lyrics\":\"[00:00.00]测试\",
             \"release_type\":\"album\",\"language\":\"中文\",\"filename\":\"\${title}\"},
   \"cover\":{\"kind\":\"upload\",\"id\":\"$CID\"},
-  \"sidecar\":{\"lrc\":true,\"cover\":true},
   \"rename\":true
 }"
 
@@ -154,7 +153,7 @@ curl -D- -o /dev/null 'localhost:8080/api/v1/cover?path=/a/稻香.flac&size=thum
 - **WAV / AIFF** 要显式插入 ID3v2 标签（WAV 默认是 RiffInfo，AIFF 可能完全没有标签）。
 - **字段单一 canonical 键**：歌词 ID3→`USLT`、其余→`LYRICS`；日期统一 `RecordingDate`
   （ID3→TDRC / Vorbis→DATE / Mp4→©day / APEv2→Year），绝不双写。
-- **重命名/sidecar 取「写入前值 + 本次 patch 覆盖」**，否则同一次请求里的 `${title}` 会取到空串。
+- **重命名取「写入前值 + 本次 patch 覆盖」**，否则同一次请求里的 `${title}` 会取到空串。
 - **重命名冲突返回 409**，不覆盖任何已有文件。
 
 ## 整理文件夹

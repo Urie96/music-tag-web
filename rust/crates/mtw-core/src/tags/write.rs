@@ -99,17 +99,11 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
         crate::tags::flac_meta::normalize(path, flac_meta_len)?;
     }
 
-    // 重命名：在写标签之后、写 sidecar 之前
-    let mut final_path = path.to_path_buf();
+    // 重命名：在写标签之后（`${title}` 之类要用本次写入后的视图）
     if req.rename {
         if let Some(tpl) = patch.filename.as_set() {
-            final_path = rename(path, tpl, &before.tags, &patch, req.dry_run, &mut report)?;
+            rename(path, tpl, &before.tags, &patch, req.dry_run, &mut report)?;
         }
-    }
-
-    if req.sidecar.lrc || req.sidecar.cover {
-        // sidecar 也要用「写入后」的视图，否则同一次请求里新写的歌词/专辑名取不到
-        sidecar(&final_path, req, cover, &overlay(&before.tags, &patch), &mut report)?;
     }
 
     report.dry_run = req.dry_run;
@@ -412,56 +406,6 @@ fn rename(
     }
     report.renamed_to = Some(target.to_string_lossy().into_owned());
     Ok(target)
-}
-
-// ---------------- sidecar ----------------
-
-fn sidecar(
-    path: &Path,
-    req: &WriteRequest,
-    cover: &CoverAction,
-    before: &TagSet,
-    report: &mut WriteReport,
-) -> Result<()> {
-    if req.sidecar.lrc {
-        match before.lyrics.as_deref() {
-            Some(lyrics) => {
-                let lrc = path.with_extension("lrc");
-                if !req.dry_run {
-                    std::fs::write(&lrc, lyrics)?;
-                }
-                report.sidecar_written.push(
-                    lrc.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                );
-            }
-            None => report.warnings.push("没有歌词可写入 .lrc".into()),
-        }
-    }
-    if req.sidecar.cover {
-        match cover {
-            CoverAction::Set { bytes, .. } => {
-                let album = before.album.clone().unwrap_or_else(|| "unknown".into());
-                let safe: String = album
-                    .chars()
-                    .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
-                    .collect();
-                let name = format!("cover-{safe}.jpg");
-                let target = path.parent().unwrap_or(Path::new(".")).join(&name);
-                if target.exists() {
-                    report.warnings.push(format!("{name} 已存在，未覆盖"));
-                } else {
-                    if !req.dry_run {
-                        std::fs::write(&target, &bytes)?;
-                    }
-                    report.sidecar_written.push(name);
-                }
-            }
-            _ => report
-                .warnings
-                .push("本次未提供新封面，跳过 cover 文件写入".into()),
-        }
-    }
-    Ok(())
 }
 
 /// 删掉 ID3v2 里非标准的歌词帧（`TXXX:lyrics` 之类）。

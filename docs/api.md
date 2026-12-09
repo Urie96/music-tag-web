@@ -16,7 +16,7 @@
 |---|---|
 | 目录浏览 | 实时 `readdir`，不建索引 |
 | 标签读 | 全格式读取 |
-| 标签写 | 单条 / 批量，含变量模板、文件重命名、写 `.lrc`、写封面文件 |
+| 标签写 | 单条 / 批量，含变量模板、文件重命名；**只写内嵌标签，不写任何旁挂文件**（D32） |
 | 在线刮削 | 网易云 / 咪咕 / QQ音乐 / 酷狗 + Acoustid 指纹 |
 | 智能刮削 | 多源并发 + 打分排序 |
 | 歌词 | 拉取、写入（**不翻译**） |
@@ -168,7 +168,6 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
   "mtime": "2024-05-01T12:00:00Z",
   "ext": "flac",                       // 小写，不含点；目录为 null
   "supported": true,                   // 扩展名在 allow_ext 内（见 §7）；false 时只能看，不能改
-  "has_sidecar_lrc": false,            // 同目录存在同名 .lrc
   "record": {                          // 最近一次处理结果，无记录则 null
     "state": "ok",                     // ok | failed | skipped
     "source": "netease",
@@ -402,6 +401,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 - `sort=name` 使用**自然排序**（数字段按数值比较），且大小写、繁简不做变换（避免旧代码 `encode('gbk')` 排序的不可移植性与 `10 < 9` 问题）。
 - 目录恒排在文件之前；排序稳定（同键按 `name` 兜底）。
 - 单目录条目数 > 5000 时返回 `truncated: true` 并截断（避免 NAS 上的巨型目录拖死 UI）。
+- **按刮削状态筛在前端做**（`web/src/lib/fileFilter.ts`），服务端不额外加参数：`record` 本来就在响应里，`ok|failed|skipped` 有记录即匹配，`none` 表示没有 `record`（从没刮过）；目录始终保留。需要跨目录按状态查全局记录时用 `GET /records?state=`（§3.17）。
 
 错误：`404 PATH_NOT_FOUND`、`400 PATH_INVALID`、`403 PATH_NOT_DIR`。
 
@@ -456,7 +456,6 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
   "path": "/music/a.flac",
   "patch": { /* TagPatch, §2.3 */ },
   "cover": { "kind": "upload", "id": "u_7f3a2b" },
-  "sidecar": { "lrc": false, "cover": false },
   "rename": false,
   "dry_run": false,
   "strip_id3": true
@@ -467,8 +466,6 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 |---|---|---|
 | `patch` | `{}` | 三态语义 |
 | `cover` | `{"kind":"keep"}` | §2.4 |
-| `sidecar.lrc` | `false` | 在文件旁写同名 `.lrc`（内容取 `patch.lyrics`，若未改则取文件内歌词） |
-| `sidecar.cover` | `false` | 在文件旁写 `cover-<album>.<ext>`；`album` 中的 `/\:*?"<>|` 替换为 `_`；已存在则不覆盖（`warnings` 说明） |
 | `rename` | `false` | 是否按 `patch.filename`/模板重命名（见 §4） |
 | `dry_run` | `false` | 只校验+返回将要发生的变更，不落盘 |
 | `strip_id3` | `true` | FLAC 开头的非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过来，然后剥掉整块（§7.4 规则 7） |
@@ -482,7 +479,6 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
   "written": ["title", "artist", "cover"],
   "cleared": ["comment"],
   "unchanged": ["year"],
-  "sidecar_written": [],
   "warnings": []
 }
 ```
@@ -507,7 +503,6 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
   "paths": ["/music/album/A.flac", "/music/album/B.flac"],
   "patch": { /* TagPatch */ },
   "cover": { "kind": "keep" },
-  "sidecar": { "lrc": false, "cover": false },
   "rename": false,
   "dry_run": false,
   "recursive": false,           // paths 里的目录是否递归展开
@@ -718,7 +713,7 @@ PUT /api/v1/tags/batch?async=auto     # 默认：len(paths) <= limits.sync_batch
   "sources": ["netease", "migu", "qmusic", "kugou"],
   "mode": "strict",                    // loose | strict，见 §5
   "only_empty": false,                 // true = 只填当前为空的字段，不覆盖已有标签
-  "write": { "lyrics": true, "cover": true, "lrc_file": false, "cover_file": false },
+  "write": { "lyrics": true, "cover": true },
   "rename": false,                     // 是否按 §4 模板重命名命中文件
   "rename_template": "${artist}/${album}/${tracknumber}. ${title}",
   "on_conflict": "skip"                // 重命名冲突时：skip | suffix | fail
@@ -1035,7 +1030,7 @@ total = title_score + artist_score + album_score
 |---|---|---|---|
 | tta | ❌ | ❌ | 默认不出现在文件列表；`include_unsupported=true` 时可见且 `supported:false` |
 | wma / asf / wmv | ❌ | ❌ | 同上 |
-| 其它非音频 | ❌ | ❌ | 同上（`.lrc`/`.txt` 仍作为“旁挂歌词”标记存在，见 `has_sidecar_lrc`） |
+| 其它非音频 | ❌ | ❌ | 同上；`.lrc`/`.txt` 等旁挂文件既不识别也不写入（D32），列表里 `supported:false` |
 
 直接对这类路径调 `GET /tags` / `PUT /tags` → `415 UNSUPPORTED_FORMAT`。
 
@@ -1099,7 +1094,7 @@ total = title_score + artist_score + album_score
 | 三态 patch（缺省不改 / `""` 清空 / 有值设置） | ✅ |
 | 多值 artist/genre（Vorbis / ID3v2.4 / Mp4 原生多值；APEv2 用 `/` 连接） | ✅ |
 | 封面写入 + 读取 + `GET /cover` 缩略图与 ETag/304 | ✅ |
-| 写 `.lrc` 与 `cover-<album>.jpg` sidecar | ✅ |
+| 只写内嵌标签（`.lrc` / `cover-*` 旁挂已移除，D32） | ✅ |
 | 重命名（冲突时 409，绝不覆盖） | ✅ |
 | `dry_run` 不落盘 | ✅ |
 | 路径越界（`..`、符号链接逃逸）拒绝 | ✅ |
@@ -1209,6 +1204,7 @@ total = title_score + artist_score + album_score
 | **D29** | 试听走 `GET /stream` 直出原始字节 + `Range`，**不做转码** | 转码要引入 ffmpeg 子进程与"为每个请求省一份临时文件"的复杂度，而目的是**试听**而不是播放器产品：浏览器原生能解的（mp3/flac/m4a/ogg/opus/wav）足够覆盖常见场景；ape/wv/mpc/dsf/dff 转码后才可播，但那是"把无损再压一遍"的失真路径，用户真正的消费端是 Navidrome，不是浏览器。服务端只负责分片与头，判断可播性留给前端。 |
 | **D30** | `/stream` 对 FLAC 跳过开头的非标准 ID3v2 块；前端可播性改用 `canPlayType` 探测 | 实测（`She.flac`，26.7 MB，`<ID3v2.3 …>fLaC`）：Chrome/Safari 能放，Firefox 直接 `NS_ERROR_DOM_MEDIA_METADATA_ERR`——它把 ID3 头当 MP3 探，随后放弃。Navidrome/Jellyfin 有同样的 issue（navidrome#1149、navidrome#5320、jellyfin-web#2577），官方建议就是重新封装/去掉 ID3 标签。这里不用 ffmpeg：音频字节没变，只是从 `fLaC` 开始送，零成本且可 `Range` seek；`strip_id3` 写入路径本来就有同样的判定。另外把前端写死的 `PLAYABLE_EXTS` 换成 `Audio().canPlayType()` 探测（navidrome `browserProfile` 的做法），免得浏览器升级后白名单过时。 |
 | **D31** | FLAC 每次写标签后**规整元数据块**：`PADDING` 收到最后、只留一块，长度调到让元数据区总长不变 | lofty 保存时的行为是「跳过旧 VORBIS_COMMENT/PICTURE，其它块（含 PADDING）保持原位，新 tag 块追加到末尾」，于是最常见的 `STREAMINFO, VC, PADDING` 会被写成 `STREAMINFO, PADDING, VC`。RFC 9639 §8.2 允许这种顺序（只有 STREAMINFO 必须在最前），所以不影响解码；但 §8.3 说 padding 的意义就是「预留空间让以后的元数据编辑原地覆盖」，而 lofty 从不复用（上游 issue #445），结果每改一次标签文件就变长一点。实测：`t.flac` 写两次 16,072 → 16,108 → 16,176 B，8 KiB padding 一直没动。现在写完统一重排并调 padding，同样的两次写入文件大小恒定 16,072 B；带 ID3 的 `She.flac` 写一次后文件 = 原件长度 − 9,131（只少了 ID3 前缀），音频字节 MD5 不变。实现上就是「读元数据区 → 去 PADDING 保留其余顺序 → 末尾补一块 PADDING」+ 临时文件 rename，和 `strip_id3` 一个套路；已经规整且长度刚好的文件会被逐字节比较拦下，不重写。 |
+| **D32** | **只写内嵌标签**：移除 `.lrc` 与 `cover-<album>.jpg` 旁挂文件的读写（`sidecar`/`lrc_file`/`cover_file`/`has_sidecar_lrc` 全删） |原来写一次标签要在同一目录里再落两个文件，随之而来的是一堆边界：`.lrc` 与内嵌歌词谁是权威、`cover-<album>.jpg` 已存在时不覆盖却仍在 `written` 里报成功、改名后旁挂文件成为孤儿、`fs/list` 每个文件多一次 `stat` 判 `.lrc` 是否存在。而这些文件对消费端（Navidrome/Jellyfin/手机）都不是必需品 —— 它们读的是内嵌标签。统一成「标签是唯一真相」后，`fs/list` 少一次 syscall/文件，写入路径少一条分支，改名也不会再留下半新半旧的旁挂文件。已存在的旧 `.lrc`/`cover-*` **不会被自动删除**（既不读也不写，留给用户自己清）。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |
@@ -1250,7 +1246,6 @@ curl -X PUT 'localhost:8080/api/v1/tags' -H 'content-type: application/json' -d 
   "patch":{"title":"稻香","artist":["周杰伦"],"album":"魔杰座","year":2008,
            "track_number":"1/10","lyrics":"[00:00.00]..."},
   "cover":{"kind":"url","url":"https://p1.music.126.net/xxx.jpg"},
-  "sidecar":{"lrc":true,"cover":false},
   "rename":false, "dry_run":true
 }'
 

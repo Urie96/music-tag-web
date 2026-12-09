@@ -24,8 +24,6 @@ const mode = ref<'strict' | 'loose'>('strict')
 const onlyEmpty = ref(false)
 const writeLyrics = ref(true)
 const writeCover = ref(true)
-const lrcFile = ref(false)
-const coverFile = ref(false)
 const rename = ref(false)
 const renameTemplate = ref('${artist}/${album}/${tracknumber}. ${title}')
 const onConflict = ref<'skip' | 'suffix' | 'fail'>('skip')
@@ -62,8 +60,6 @@ function submit() {
     write: {
       lyrics: writeLyrics.value,
       cover: writeCover.value,
-      lrc_file: lrcFile.value,
-      cover_file: coverFile.value,
     },
     rename: rename.value,
     rename_template: renameTemplate.value,
@@ -142,14 +138,6 @@ function submit() {
         <label class="flex items-center gap-1.5 text-ink-muted">
           <input v-model="writeCover" type="checkbox" class="accent-primary" />
           写封面
-        </label>
-        <label class="flex items-center gap-1.5 text-ink-muted">
-          <input v-model="lrcFile" type="checkbox" class="accent-primary" />
-          同时写 <code>.lrc</code> 文件
-        </label>
-        <label class="flex items-center gap-1.5 text-ink-muted">
-          <input v-model="coverFile" type="checkbox" class="accent-primary" />
-          同时写封面文件
         </label>
         <label class="flex items-center gap-1.5 text-ink-muted">
           <input v-model="rename" type="checkbox" class="accent-primary" />

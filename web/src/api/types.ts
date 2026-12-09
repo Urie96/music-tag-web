@@ -31,7 +31,6 @@ export interface FileEntry {
   ext: string | null
   /** 扩展名在 allow_ext 内；false 时只能看不能改 */
   supported: boolean
-  has_sidecar_lrc: boolean
   /** 目录恒为 null */
   record: RecordBadge | null
   /** 仅目录 */
@@ -174,7 +173,6 @@ export interface TagsResponse {
 /* ---------- §3.4 PUT /tags ---------- */
 
 export interface WriteOptions {
-  sidecar?: { lrc?: boolean; cover?: boolean }
   rename?: boolean
   dry_run?: boolean
 }
@@ -191,7 +189,6 @@ export interface TagsWriteResult {
   written: string[]
   cleared: string[]
   unchanged: string[]
-  sidecar_written: string[]
   warnings: string[]
   dry_run?: boolean
 }
@@ -362,7 +359,7 @@ export interface AutotagJobRequest {
   sources?: string[]
   mode?: 'loose' | 'strict'
   only_empty?: boolean
-  write?: { lyrics?: boolean; cover?: boolean; lrc_file?: boolean; cover_file?: boolean }
+  write?: { lyrics?: boolean; cover?: boolean }
   rename?: boolean
   rename_template?: string
   on_conflict?: 'skip' | 'suffix' | 'fail'

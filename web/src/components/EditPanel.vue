@@ -29,8 +29,6 @@ const info = computed(() => tagsQuery.data.value ?? null)
 
 const draft = ref<TagDraft>(emptyDraft())
 const coverRef = ref<CoverRef>({ kind: 'keep' })
-const sidecarLrc = ref(false)
-const sidecarCover = ref(false)
 const rename = ref(false)
 const renameTemplate = ref('${artist}/${album}/${tracknumber}. ${title}')
 const cacheBust = ref(String(Date.now()))
@@ -45,8 +43,6 @@ watch(
     if (!value) return
     draft.value = draftFromTags(value)
     coverRef.value = { kind: 'keep' }
-    sidecarLrc.value = false
-    sidecarCover.value = false
     rename.value = false
     lastPreview.value = null
     cacheBust.value = String(Date.now())
@@ -71,8 +67,6 @@ const hasChanges = computed(
   () =>
     changedFields.value > 0 ||
     coverRef.value.kind !== 'keep' ||
-    sidecarLrc.value ||
-    sidecarCover.value ||
     rename.value,
 )
 
@@ -84,7 +78,6 @@ function buildBody(dryRun: boolean): TagsWriteRequest {
     path: props.path,
     patch: p,
     cover: coverRef.value,
-    sidecar: { lrc: sidecarLrc.value, cover: sidecarCover.value },
     rename: rename.value,
     dry_run: dryRun,
   }
@@ -131,8 +124,6 @@ function commit() {
 function resetDraft() {
   if (tags.value) draft.value = draftFromTags(tags.value)
   coverRef.value = { kind: 'keep' }
-  sidecarLrc.value = false
-  sidecarCover.value = false
   rename.value = false
   lastPreview.value = null
 }
@@ -263,14 +254,6 @@ const lyricStats = computed(() => {
         <fieldset class="space-y-1.5 rounded-lg border border-line p-3">
           <legend class="px-1 text-xs text-ink-muted">写入选项</legend>
           <label class="flex items-center gap-1.5 text-xs text-ink-muted">
-            <input v-model="sidecarLrc" type="checkbox" class="accent-primary" />
-            在文件旁写同名 <code>.lrc</code>
-          </label>
-          <label class="flex items-center gap-1.5 text-xs text-ink-muted">
-            <input v-model="sidecarCover" type="checkbox" class="accent-primary" />
-            在文件旁写 <code>cover-&lt;专辑&gt;.jpg</code>
-          </label>
-          <label class="flex items-center gap-1.5 text-xs text-ink-muted">
             <input v-model="rename" type="checkbox" class="accent-primary" />
             按模板重命名文件（冲突时拒绝，不覆盖）
           </label>
@@ -350,9 +333,6 @@ const lyricStats = computed(() => {
         </p>
         <p v-if="lastPreview.unchanged?.length" class="text-ink-faint">
           = {{ lastPreview.unchanged.join(', ') }}
-        </p>
-        <p v-if="lastPreview.sidecar_written?.length" class="text-ink-muted">
-          旁挂：{{ lastPreview.sidecar_written.join(', ') }}
         </p>
         <p v-for="(w, i) in lastPreview.warnings ?? []" :key="i" class="text-warn">{{ w }}</p>
       </div>

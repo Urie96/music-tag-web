@@ -13,6 +13,12 @@ import { useDirList, useMeta } from '@/queries'
 import { ApiError } from '@/api/client'
 import type { FileEntry } from '@/api/types'
 import { breadcrumbs, formatBytes, normalizePath, parentPath } from '@/lib/format'
+import {
+  STATE_FILTERS,
+  filterByRecordState,
+  stateFilterLabel,
+  type StateFilter,
+} from '@/lib/fileFilter'
 
 const route = useRoute()
 const router = useRouter()
@@ -78,6 +84,8 @@ const sort = ref<'name' | 'mtime' | 'size'>('name')
 const order = ref<'asc' | 'desc'>('asc')
 const includeUnsupported = ref(false)
 const showCover = ref(false)
+/** 按刮削状态筛（纯前端：record 已随 fs/list 返回） */
+const stateFilter = ref<StateFilter>('')
 const q = ref('')
 const qDebounced = ref('')
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -98,7 +106,8 @@ const listingQuery = computed(() => ({
 
 const { data, isFetching, error, refetch } = useDirList(listingQuery)
 
-const entries = computed(() => data.value?.entries ?? [])
+const allEntries = computed(() => data.value?.entries ?? [])
+const entries = computed(() => filterByRecordState(allEntries.value, stateFilter.value))
 const summary = computed(() => data.value?.summary)
 const crumbs = computed(() => breadcrumbs(path.value, rootLabel.value))
 
@@ -181,6 +190,9 @@ const errorInfo = computed(() => {
 
 const fileCount = computed(() => entries.value.filter((e) => e.kind === 'file').length)
 const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').length)
+/** 筛选前的文件数，状态栏用来说明「筛掉了多少」 */
+const totalFileCount = computed(() => allEntries.value.filter((e) => e.kind === 'file').length)
+const filtered = computed(() => Boolean(stateFilter.value))
 </script>
 
 <template>
@@ -252,6 +264,17 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
               spellcheck="false"
             />
           </div>
+
+          <select
+            v-model="stateFilter"
+            class="input hidden h-9 w-auto text-xs md:block"
+            :class="filtered ? 'border-primary text-primary' : ''"
+            title="按最近一次刮削结果筛列表（纯前端过滤）"
+            aria-label="按刮削状态筛选"
+          >
+            <option value="">全部状态</option>
+            <option v-for="f in STATE_FILTERS" :key="f.value" :value="f.value">{{ f.label }}</option>
+          </select>
 
           <select
             v-model="sort"
@@ -369,6 +392,7 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
         :active="selected?.path ?? null"
         :selected-paths="selectedPaths"
         :show-cover="showCover"
+        :empty-hint="filtered ? `没有「${stateFilterLabel(stateFilter)}」的文件` : undefined"
         @select="selectEntry"
         @open-dir="go"
         @toggle="toggleEntry"
@@ -380,6 +404,16 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
         class="flex h-8 shrink-0 items-center gap-3 border-t border-line bg-bg px-4 text-2xs text-ink-muted"
       >
         <span>{{ dirCount }} 个目录 / {{ fileCount }} 个文件</span>
+        <span v-if="filtered" class="flex items-center gap-1 text-primary">
+          只看「{{ stateFilterLabel(stateFilter) }}」· {{ totalFileCount - fileCount }} 个被筛掉
+          <button
+            class="rounded px-1 underline decoration-dotted hover:bg-primary-soft"
+            title="清除刮削状态筛选"
+            @click="stateFilter = ''"
+          >
+            清除
+          </button>
+        </span>
         <span v-if="summary">合计 {{ formatBytes(summary.bytes) }}</span>
         <span v-if="isFetching" class="text-primary">加载中…</span>
         <span v-if="toast" class="truncate text-ok">{{ toast }}</span>

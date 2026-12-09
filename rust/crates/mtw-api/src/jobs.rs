@@ -190,7 +190,6 @@ pub fn spawn_autotag(
 pub struct BatchSpec {
     pub patch: TagPatch,
     pub cover: CoverSpec,
-    pub sidecar: mtw_core::model::Sidecar,
     pub rename: bool,
     pub dry_run: bool,
     pub strip_id3: bool,
@@ -253,7 +252,6 @@ pub fn spawn_batch(
                             let req = WriteRequest {
                                 patch: spec.patch.clone(),
                                 cover: spec.cover.clone(),
-                                sidecar: spec.sidecar,
                                 rename: spec.rename,
                                 dry_run: spec.dry_run,
                                 strip_id3: spec.strip_id3,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use lofty::config::WriteOptions;
 use lofty::tag::{Accessor, TagExt};
 use mtw_core::model::{
-    CoverSpec, FieldValue, Multi, Numberish, Sidecar, TagPatch, WriteRequest,
+    CoverSpec, FieldValue, Multi, Numberish, TagPatch, WriteRequest,
 };
 use mtw_core::tags::{self, CoverAction};
 
@@ -57,7 +57,6 @@ fn write_and_read(file: &Path) -> mtw_core::model::Tags {
     let req = WriteRequest {
         patch: patch(),
         cover: CoverSpec::Keep,
-        sidecar: Sidecar::default(),
         rename: false,
         dry_run: false,
         strip_id3: true,

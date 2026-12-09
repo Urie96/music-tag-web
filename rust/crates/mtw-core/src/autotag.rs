@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::error::Result;
-use crate::model::{CoverSpec, FieldValue, Multi, Sidecar, TagPatch, WriteRequest};
+use crate::model::{CoverSpec, FieldValue, Multi, TagPatch, WriteRequest};
 use crate::score::{accept, score, MatchMode};
 use crate::source::{self, Candidate, Query, Source};
 use crate::tags::{cover as cover_mod, CoverAction};
@@ -20,8 +20,6 @@ pub struct AutotagConfig {
     pub only_empty: bool,
     pub lyrics: bool,
     pub cover: bool,
-    pub lrc_file: bool,
-    pub cover_file: bool,
     pub rename: bool,
     pub rename_template: Option<String>,
 }
@@ -34,8 +32,6 @@ impl Default for AutotagConfig {
             only_empty: false,
             lyrics: true,
             cover: true,
-            lrc_file: false,
-            cover_file: false,
             rename: false,
             rename_template: None,
         }
@@ -207,10 +203,6 @@ async fn apply(
     let req = WriteRequest {
         patch,
         cover: CoverSpec::Keep,
-        sidecar: Sidecar {
-            lrc: cfg.lrc_file,
-            cover: cfg.cover_file,
-        },
         rename: cfg.rename,
         dry_run: false,
         strip_id3: true,

@@ -15,6 +15,8 @@ const props = defineProps<{
   selectedPaths: string[]
   /** 显示内嵌封面缩略图（大目录会触发 N 次 /cover 请求，默认关） */
   showCover?: boolean
+  /** 空列表时的提示文案（默认「此目录没有可显示的文件」，被筛选掏空时换成别的） */
+  emptyHint?: string
 }>()
 
 const emit = defineEmits<{
@@ -104,7 +106,7 @@ function rowClass(entry: FileEntry) {
         >
           <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
         </svg>
-        <p class="text-sm text-ink-faint">此目录没有可显示的文件</p>
+        <p class="text-sm text-ink-faint">{{ emptyHint ?? '此目录没有可显示的文件' }}</p>
       </div>
 
       <div v-else :style="{ height: `${totalSize}px`, position: 'relative' }">
@@ -181,12 +183,6 @@ function rowClass(entry: FileEntry) {
 
             <span class="min-w-0 max-w-[32rem] flex-1 truncate">
               {{ entries[item.index]!.name }}
-              <span
-                v-if="entries[item.index]!.has_sidecar_lrc"
-                class="chip ml-1 bg-sunken text-ink-faint"
-                title="同目录存在同名 .lrc"
-                >lrc</span
-              >
             </span>
 
             <span class="ml-auto w-24 shrink-0 text-right text-2xs tabular-nums text-ink-faint">

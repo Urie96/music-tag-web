@@ -261,7 +261,6 @@ pub struct Tags {
 pub struct WriteRequest {
     pub patch: TagPatch,
     pub cover: CoverSpec,
-    pub sidecar: Sidecar,
     pub rename: bool,
     pub dry_run: bool,
     /// FLAC 开头那段非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过去再剥掉（docs/api.md §7.4 规则 7）。
@@ -274,19 +273,11 @@ impl Default for WriteRequest {
         Self {
             patch: TagPatch::default(),
             cover: CoverSpec::Keep,
-            sidecar: Sidecar::default(),
             rename: false,
             dry_run: false,
             strip_id3: true,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Sidecar {
-    pub lrc: bool,
-    pub cover: bool,
 }
 
 /// `PUT /tags` 响应（docs/api.md §3.4）。
@@ -297,7 +288,6 @@ pub struct WriteReport {
     pub written: Vec<String>,
     pub cleared: Vec<String>,
     pub unchanged: Vec<String>,
-    pub sidecar_written: Vec<String>,
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
@@ -313,7 +303,6 @@ pub struct FileEntry {
     pub mtime: String,
     pub ext: Option<String>,
     pub supported: bool,
-    pub has_sidecar_lrc: bool,
     pub child_count: Option<usize>,
     pub record: Option<Record>,
 }

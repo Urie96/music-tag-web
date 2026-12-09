@@ -1,6 +1,5 @@
 //! 目录浏览（`GET /fs/list`，docs/api.md §3.2）。实时扫描，不建索引。
 
-use std::path::Path;
 use std::time::SystemTime;
 
 use crate::error::{CoreError, Result};
@@ -89,11 +88,6 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
         if !is_dir && !supported && !opts.include_unsupported {
             continue;
         }
-        let has_sidecar_lrc = !is_dir
-            && abs
-                .with_extension("lrc")
-                .exists();
-
         let item = FileEntry {
             name,
             path: library.relative(&abs),
@@ -102,7 +96,6 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
             mtime: fmt_time(meta.modified().ok()),
             ext,
             supported,
-            has_sidecar_lrc,
             child_count: None,
             record: None,
         };
@@ -221,11 +214,6 @@ fn civil(secs: u64) -> (i64, u32, u32, u64, u64, u64) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
     (y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
-}
-
-/// 判断路径是否存在同名 `.lrc`。
-pub fn sidecar_lrc_exists(path: &Path) -> bool {
-    path.with_extension("lrc").exists()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! HTTP 层。契约见 `docs/api.md`；未实现的接口返回 501 并带上文档里的错误码。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -206,8 +206,6 @@ struct PutTagsBody {
     #[serde(default)]
     cover: CoverSpec,
     #[serde(default)]
-    sidecar: mtw_core::model::Sidecar,
-    #[serde(default)]
     rename: bool,
     #[serde(default)]
     dry_run: bool,
@@ -231,7 +229,6 @@ async fn put_tags(
     let req = WriteRequest {
         patch: body.patch,
         cover: body.cover,
-        sidecar: body.sidecar,
         rename: body.rename,
         dry_run: body.dry_run,
         strip_id3: body.strip_id3,
@@ -394,8 +391,6 @@ struct AutotagBody {
 struct WriteFlags {
     lyrics: Option<bool>,
     cover: Option<bool>,
-    lrc_file: bool,
-    cover_file: bool,
 }
 
 async fn post_autotag_job(
@@ -455,8 +450,6 @@ async fn post_autotag_job(
         only_empty: body.only_empty,
         lyrics: body.write.lyrics.unwrap_or(true),
         cover: body.write.cover.unwrap_or(true),
-        lrc_file: body.write.lrc_file,
-        cover_file: body.write.cover_file,
         rename: body.rename,
         rename_template: body.rename_template.clone(),
     };
@@ -694,8 +687,6 @@ struct BatchBody {
     #[serde(default)]
     cover: serde_json::Value,
     #[serde(default)]
-    sidecar: mtw_core::model::Sidecar,
-    #[serde(default)]
     rename: bool,
     #[serde(default)]
     dry_run: bool,
@@ -809,7 +800,6 @@ async fn put_tags_batch(
             let req = WriteRequest {
                 patch: patch.clone(),
                 cover: cover.clone(),
-                sidecar: body.sidecar,
                 rename: body.rename,
                 dry_run: body.dry_run,
                 strip_id3: body.strip_id3,
@@ -818,7 +808,15 @@ async fn put_tags_batch(
                 Ok(r) => {
                     ok += 1;
                     if !body.dry_run {
-                        let _ = st.store.upsert_record(rel, "ok", None, None);
+                        let record_path = r
+                            .renamed_to
+                            .as_deref()
+                            .map(|p| st.lib.relative(Path::new(p)))
+                            .unwrap_or_else(|| rel.clone());
+                        if record_path != *rel {
+                            let _ = st.store.rename_record(rel, &record_path);
+                        }
+                        let _ = st.store.upsert_record(&record_path, "ok", None, None);
                     }
                     results.push(json!({
                         "path": rel, "ok": true, "renamed_to": r.renamed_to,
@@ -852,7 +850,6 @@ async fn put_tags_batch(
             "paths": body.paths,
             "patch": body.patch,
             "cover": body.cover,
-            "sidecar": {"lrc": body.sidecar.lrc, "cover": body.sidecar.cover},
             "rename": body.rename,
             "dry_run": body.dry_run,
         }),
@@ -880,7 +877,6 @@ async fn put_tags_batch(
         jobs::BatchSpec {
             patch,
             cover,
-            sidecar: body.sidecar,
             rename: body.rename,
             dry_run: body.dry_run,
             strip_id3: body.strip_id3,

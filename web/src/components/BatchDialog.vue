@@ -35,8 +35,6 @@ function resetAll() {
   modes.lyrics = 'keep'
   values.lyrics = ''
   coverRef.value = { kind: 'keep' }
-  sidecarLrc.value = false
-  sidecarCover.value = false
   rename.value = false
   recursive.value = false
   onError.value = 'continue'
@@ -46,8 +44,6 @@ function resetAll() {
 }
 
 const coverRef = ref<CoverRef>({ kind: 'keep' })
-const sidecarLrc = ref(false)
-const sidecarCover = ref(false)
 const rename = ref(false)
 const renameTemplate = ref('${artist}/${album}/${tracknumber}. ${title}')
 const recursive = ref(false)
@@ -107,7 +103,6 @@ function buildBody(dryRun: boolean): BatchWriteRequest {
     paths: props.paths,
     patch,
     cover: coverRef.value,
-    sidecar: { lrc: sidecarLrc.value, cover: sidecarCover.value },
     rename: rename.value,
     dry_run: dryRun,
     on_error: onError.value,
@@ -126,7 +121,9 @@ function revealPreview() {
   void nextTick(() => previewRef.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
 }
 
-const canPreview = computed(() => activeFields.value.length > 0 || coverRef.value.kind !== 'keep' || sidecarLrc.value || sidecarCover.value || rename.value)
+const canPreview = computed(
+  () => activeFields.value.length > 0 || coverRef.value.kind !== 'keep' || rename.value,
+)
 
 const tooManyForSync = computed(() => props.paths.length > syncMax.value)
 
@@ -258,14 +255,6 @@ const errorText = computed(() => {
         <label class="flex items-center gap-1.5 text-xs text-ink-muted">
           <input v-model="recursive" type="checkbox" class="accent-primary" />
           paths 里的目录递归展开
-        </label>
-        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
-          <input v-model="sidecarLrc" type="checkbox" class="accent-primary" />
-          写同名 <code>.lrc</code>
-        </label>
-        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
-          <input v-model="sidecarCover" type="checkbox" class="accent-primary" />
-          写 <code>cover-&lt;专辑&gt;</code> 图片
         </label>
         <label class="flex items-center gap-1.5 text-xs text-ink-muted">
           <input v-model="rename" type="checkbox" class="accent-primary" />
