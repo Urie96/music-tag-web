@@ -11,6 +11,7 @@ import {
   listRecords,
   putTags,
   putTagsBatch,
+  reconcileRecords,
   startAutotagJob,
   tidy,
   type BatchAsyncMode,
@@ -156,6 +157,21 @@ export function useRecords(
     queryKey: computed(() => ['records', toValue(query)] as const),
     queryFn: () => listRecords(toValue(query)),
     placeholderData: keepPreviousData,
+  })
+}
+
+/* ---------------- 记录认领（§3.20） ---------------- */
+
+/** 文件被 mv 走后，把历史记录按文件身份认领回新路径（D33）。 */
+export function useReconcileRecords() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { paths?: string[]; recursive?: boolean; dry_run?: boolean }) =>
+      reconcileRecords(body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['records'] })
+      void qc.invalidateQueries({ queryKey: ['fs'] })
+    },
   })
 }
 

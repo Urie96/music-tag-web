@@ -1,10 +1,59 @@
 //! 目录浏览（`GET /fs/list`，docs/api.md §3.2）。实时扫描，不建索引。
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::time::SystemTime;
 
 use crate::error::{CoreError, Result};
 use crate::model::FileEntry;
 use crate::paths::Library;
+
+/// 文件的稳定身份：用来在文件被 `mv`/`rename` 后认领它的历史记录（D33）。
+///
+/// * `dev`+`ino`：同盘 `mv` 不变，最可靠；
+/// * `size_bytes`+`mtime_ns`：跨盘 `mv`（copy+delete）会换 inode，但会保留大小与 mtime。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    pub dev: i64,
+    pub ino: i64,
+    pub size_bytes: i64,
+    pub mtime_ns: i64,
+}
+
+impl FileIdentity {
+    /// 从已有的 `metadata()` 构造（列表里本来就要 stat 一次，不用再打一次）。
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev() as i64, meta.ino() as i64)
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (0i64, 0i64);
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        Self {
+            dev,
+            ino,
+            size_bytes: meta.len() as i64,
+            mtime_ns,
+        }
+    }
+
+    /// 单独 stat 一次（写完标签后存记录时用）。
+    pub fn stat(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|m| Self::from_metadata(&m))
+    }
+
+    /// 平台上是否真拿到了 inode（非 Unix 恒为 0，只能靠内容匹配）。
+    pub fn has_inode(&self) -> bool {
+        self.dev != 0 && self.ino != 0
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortBy {
@@ -44,6 +93,8 @@ pub struct ListResult {
     pub path: String,
     pub parent: Option<String>,
     pub entries: Vec<FileEntry>,
+    /// 文件路径 → 身份，用于认领「被 mv 走的历史记录」（不进 JSON，仅内部用）
+    pub ids: HashMap<String, FileIdentity>,
     pub dirs: usize,
     pub files: usize,
     pub bytes: u64,
@@ -58,6 +109,7 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
     let query = opts.query.map(|q| q.to_lowercase());
     let mut dirs: Vec<FileEntry> = Vec::new();
     let mut files: Vec<FileEntry> = Vec::new();
+    let mut ids: HashMap<String, FileIdentity> = HashMap::new();
     let mut total_bytes = 0u64;
 
     for entry in std::fs::read_dir(&dir)? {
@@ -103,6 +155,7 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
             dirs.push(item);
         } else {
             total_bytes += meta.len();
+            ids.insert(item.path.clone(), FileIdentity::from_metadata(&meta));
             files.push(item);
         }
     }
@@ -124,6 +177,7 @@ pub fn list(library: &Library, rel: &str, opts: &ListOptions) -> Result<ListResu
             .filter(|p| p.starts_with(library.root()))
             .map(|p| library.relative(p)),
         entries,
+        ids,
         dirs: dirs_n,
         files: files_n,
         bytes: total_bytes,

@@ -16,6 +16,7 @@ use serde_json::json;
 mod jobs;
 
 use mtw_core::error::{CoreError, ErrorBody};
+use mtw_core::fs::FileIdentity;
 use mtw_core::model::{CoverSpec, Job, JobProgress, WriteReport, WriteRequest};
 use mtw_core::{fs, Library, Store};
 
@@ -49,6 +50,7 @@ fn router(state: Shared) -> Router {
         .route("/api/v1/jobs/{id}/events", get(job_events))
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/records", get(records))
+        .route("/api/v1/records/reconcile", post(reconcile_records))
         .route("/api/v1/tidy", post(tidy))
         .with_state(state)
 }
@@ -151,11 +153,30 @@ async fn list(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Response 
         Ok(mut out) => {
             // 附上每个文件最近一次处理记录（角标）
             if q.with_record.unwrap_or(true) {
-                if let Ok(map) = st.store.records_in_dir(&out.path) {
-                    for entry in out.entries.iter_mut() {
-                        if entry.kind == "file" {
-                            entry.record = map.get(&entry.path).cloned();
+                let mut records = st.store.records_in_dir(&out.path).unwrap_or_default();
+                // 文件被 `mv` 走了：没记录的条目按「身份」去认领旧记录（D33）。
+                // 这是 GET 里唯一的写操作，幂等且不丢信息（只改主键），见 API 文档 D5 例外。
+                let orphans: std::collections::HashMap<_, _> = out
+                    .ids
+                    .iter()
+                    .filter(|(p, _)| !records.contains_key(*p))
+                    .map(|(p, id)| (p.clone(), *id))
+                    .collect();
+                if !orphans.is_empty() {
+                    let adopted = st.store.adopt_records(
+                        &orphans,
+                        |old| st.lib.resolve(old).map(|p| !p.exists()).unwrap_or(true),
+                        false,
+                    );
+                    if let Ok(adopted) = adopted {
+                        for (_, new_path, rec) in adopted {
+                            records.insert(new_path, rec);
                         }
+                    }
+                }
+                for entry in out.entries.iter_mut() {
+                    if entry.kind == "file" {
+                        entry.record = records.get(&entry.path).cloned();
                     }
                 }
             }
@@ -246,7 +267,14 @@ async fn put_tags(
             if record_path != report.path {
                 let _ = st.store.rename_record(&report.path, &record_path);
             }
-            let _ = st.store.upsert_record(&record_path, "ok", None, None);
+            let final_abs = renamed.as_deref().map(Path::new).unwrap_or(abs.as_path());
+            let _ = st.store.upsert_record(
+                &record_path,
+                "ok",
+                None,
+                None,
+                FileIdentity::stat(final_abs),
+            );
             report.renamed_to = renamed;
             Json::<WriteReport>(report).into_response()
         }
@@ -651,6 +679,70 @@ async fn job_events(
         .into_response()
 }
 
+#[derive(Deserialize)]
+struct ReconcileBody {
+    /// 要扫的目录/文件，默认整个曲库根
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default = "default_true")]
+    recursive: bool,
+    #[serde(default = "default_true")]
+    dry_run: bool,
+}
+
+/// `POST /records/reconcile`（§3.20）：文件被 `mv` 走以后，靠身份把「旧路径已消失」
+/// 的记录认领回新路径（D33）。`fs/list` 只在当前目录做同样的事，这个是全库兜底。
+async fn reconcile_records(State(st): State<Shared>, Json(body): Json<ReconcileBody>) -> Response {
+    let paths = if body.paths.is_empty() {
+        vec!["/".to_string()]
+    } else {
+        body.paths.clone()
+    };
+    let mut files: Vec<String> = Vec::new();
+    for p in &paths {
+        match mtw_core::autotag::expand(&st.lib, p, body.recursive) {
+            Ok(mut v) => files.append(&mut v),
+            Err(e) => return fail(e, Some(p.clone())),
+        }
+    }
+    files.sort();
+    files.dedup();
+    let scanned = files.len();
+
+    // 已经有记录的路径不动：否则会把刚写的新记录盖成旧的
+    let known = match st.store.record_paths(&files) {
+        Ok(k) => k,
+        Err(e) => return fail(e, None),
+    };
+    let mut ids: std::collections::HashMap<String, FileIdentity> =
+        std::collections::HashMap::new();
+    for rel in files.iter().filter(|p| !known.contains(*p)) {
+        let Ok(abs) = st.lib.resolve(rel) else { continue };
+        if let Some(id) = FileIdentity::stat(&abs) {
+            ids.insert(rel.clone(), id);
+        }
+    }
+    let candidates = ids.len();
+    let adopted = match st.store.adopt_records(
+        &ids,
+        |old| st.lib.resolve(old).map(|p| !p.exists()).unwrap_or(true),
+        body.dry_run,
+    ) {
+        Ok(v) => v,
+        Err(e) => return fail(e, None),
+    };
+    Json(json!({
+        "scanned": scanned,
+        "candidates": candidates,
+        "adopted": adopted
+            .iter()
+            .map(|(from, to, _)| json!({"from": from, "to": to}))
+            .collect::<Vec<_>>(),
+        "dry_run": body.dry_run,
+    }))
+    .into_response()
+}
+
 async fn records(State(st): State<Shared>, Query(q): Query<PageQuery>) -> Response {
     let (page, size) = page_of(&q);
     let prefix = q.prefix.unwrap_or_else(|| "/".to_string());
@@ -816,7 +908,15 @@ async fn put_tags_batch(
                         if record_path != *rel {
                             let _ = st.store.rename_record(rel, &record_path);
                         }
-                        let _ = st.store.upsert_record(&record_path, "ok", None, None);
+                        let final_abs =
+                            r.renamed_to.as_deref().map(Path::new).unwrap_or(abs.as_path());
+                        let _ = st.store.upsert_record(
+                            &record_path,
+                            "ok",
+                            None,
+                            None,
+                            FileIdentity::stat(final_abs),
+                        );
                     }
                     results.push(json!({
                         "path": rel, "ok": true, "renamed_to": r.renamed_to,

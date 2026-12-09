@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { useRecords } from '@/queries'
+import { useRecords, useReconcileRecords } from '@/queries'
 import { ApiError } from '@/api/client'
 import type { RecordState } from '@/api/types'
 import { formatDateTime, parentPath } from '@/lib/format'
@@ -44,6 +44,22 @@ function openDir(path: string) {
   void router.push({ name: 'browse', query: { path: parentPath(path) } })
 }
 
+/* ---- 认领：文件被 mv/改名后，按身份把旧记录搬回新路径（§3.20） ---- */
+const reconcile = useReconcileRecords()
+const reconcileNotice = ref<string | null>(null)
+
+async function runReconcile() {
+  reconcileNotice.value = null
+  try {
+    const r = await reconcile.mutateAsync({ paths: ['/'], recursive: true, dry_run: false })
+    reconcileNotice.value = r.adopted.length
+      ? `已认领 ${r.adopted.length} 条 / 扫描 ${r.scanned} 个文件`
+      : `没有可认领的记录（扫描 ${r.scanned} 个文件，${r.candidates} 个待匹配）`
+  } catch (e) {
+    reconcileNotice.value = `认领失败：${(e as Error).message}`
+  }
+}
+
 const errorText = computed(() => {
   const err = records.error.value
   if (!err) return null
@@ -75,6 +91,17 @@ const errorText = computed(() => {
       <button class="btn btn-sm" :disabled="records.isFetching.value" @click="records.refetch()">
         刷新
       </button>
+
+      <button
+        class="btn btn-sm"
+        :disabled="reconcile.isPending.value"
+        title="文件被 mv/改名后，按文件身份（inode 或 大小+mtime）把旧记录认领到新路径；会递归扫描全库"
+        @click="runReconcile"
+      >
+        {{ reconcile.isPending.value ? '认领中…' : '认领移动过的文件' }}
+      </button>
+      <span v-if="reconcileNotice" class="text-2xs text-ok">{{ reconcileNotice }}</span>
+
       <span class="ml-auto text-ink-muted">共 {{ total }} 条</span>
     </div>
 

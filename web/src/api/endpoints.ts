@@ -16,6 +16,7 @@ import type {
   Page,
   RecordRow,
   RecordState,
+  ReconcileResponse,
   TagsResponse,
   TagsWriteRequest,
   TagsWriteResult,
@@ -150,6 +151,13 @@ export const listRecords = (q: {
   page?: number
   page_size?: number
 }) => api.get<Page<RecordRow>>('/records', { ...q })
+
+/* §3.20：把「文件被 mv 走」的记录认领回新路径（D33） */
+export const reconcileRecords = (body: {
+  paths?: string[]
+  recursive?: boolean
+  dry_run?: boolean
+}) => api.post<ReconcileResponse>('/records/reconcile', body)
 
 /* §3.18 */
 export const tidy = (body: TidyRequest) => api.post<TidyResponse>('/tidy', body)

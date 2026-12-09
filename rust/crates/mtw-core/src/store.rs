@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::error::{CoreError, Result};
+use crate::fs::FileIdentity;
 use crate::model::{Job, JobItem, JobProgress, Record};
 
 pub struct Store {
@@ -25,9 +26,16 @@ CREATE TABLE IF NOT EXISTS record (
     state      TEXT NOT NULL,
     source     TEXT,
     message    TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- 文件身份（D33）：`mv` 走了以后靠它把记录认回来
+    dev        INTEGER,
+    ino        INTEGER,
+    size_bytes INTEGER,
+    mtime_ns   INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_record_path ON record(path);
+CREATE INDEX IF NOT EXISTS idx_record_inode ON record(dev, ino);
+CREATE INDEX IF NOT EXISTS idx_record_content ON record(size_bytes, mtime_ns);
 
 CREATE TABLE IF NOT EXISTS job (
     id          TEXT PRIMARY KEY,
@@ -71,10 +79,32 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        // 老库的 record 没有身份列（升级到 D33 之前的库）：不写迁移，直接丢掉
+        // —— 「历史的都当未刮削状态」，比去 stat 全库补身份更简单也更诚实。
+        if Self::record_is_legacy(&conn) {
+            conn.execute_batch("DROP TABLE IF EXISTS record").map_err(io_err)?;
+        }
         conn.execute_batch(SCHEMA).map_err(io_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// `record` 表存在但没有 `dev` 列 → 旧结构（D33 之前的库）。
+    fn record_is_legacy(conn: &Connection) -> bool {
+        let Ok(mut stmt) = conn.prepare("PRAGMA table_info(record)") else {
+            return false;
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+            return false;
+        };
+        let mut has_any = false;
+        let mut has_dev = false;
+        for name in rows.flatten() {
+            has_any = true;
+            has_dev |= name == "dev";
+        }
+        has_any && !has_dev
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -93,25 +123,184 @@ impl Store {
         (format!("{base}/"), format!("{base}0"))
     }
 
+    /// 写/更新单文件记录。`id` 是写完标签后 `stat` 到的文件身份，用来支持
+    /// 「文件被 `mv` 走后把记录认回来」（`adopt_records`）。
     pub fn upsert_record(
         &self,
         path: &str,
         state: &str,
         source: Option<&str>,
         message: Option<&str>,
+        id: Option<FileIdentity>,
     ) -> Result<()> {
         let now = crate::now_rfc3339();
         self.lock()?
             .execute(
-                "INSERT INTO record(path, state, source, message, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO record(path, state, source, message, updated_at, dev, ino, size_bytes, mtime_ns)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(path) DO UPDATE SET
                    state=excluded.state, source=excluded.source,
-                   message=excluded.message, updated_at=excluded.updated_at",
-                params![path, state, source, message, now],
+                   message=excluded.message, updated_at=excluded.updated_at,
+                   dev=excluded.dev, ino=excluded.ino,
+                   size_bytes=excluded.size_bytes, mtime_ns=excluded.mtime_ns",
+                params![
+                    path,
+                    state,
+                    source,
+                    message,
+                    now,
+                    id.map(|i| i.dev),
+                    id.map(|i| i.ino),
+                    id.map(|i| i.size_bytes),
+                    id.map(|i| i.mtime_ns)
+                ],
             )
             .map_err(io_err)?;
         Ok(())
+    }
+
+    /// 给一批路径查出「哪些已经有记录」（全库 reconcile 用）。
+    pub fn record_paths(&self, paths: &[String]) -> Result<std::collections::HashSet<String>> {
+        const CHUNK: usize = 500;
+        let conn = self.lock()?;
+        let mut out = std::collections::HashSet::new();
+        for chunk in paths.chunks(CHUNK) {
+            let mut sql = String::from("SELECT path FROM record WHERE path IN (");
+            for i in 0..chunk.len() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push(')');
+            let mut stmt = conn.prepare(&sql).map_err(io_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))
+                .map_err(io_err)?;
+            for row in rows {
+                out.insert(row.map_err(io_err)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 把「旧路径已消失、身份一致」的记录认领给新路径（D33）。
+    ///
+    /// `ids` 是「新路径 → 当前身份」，调用方只传**还没有记录**的条目。
+    /// `is_gone` 判断一条记录里的旧路径是否已不存在 —— 只有旧文件消失时才认领，
+    /// 否则 `cp -p` 出来的副本会把原件的记录抢走；顺带避开了 inode 复用。
+    ///
+    /// 匹配顺序：`(dev, ino)`（同盘 `mv`：inode 不变）→ `(size, mtime_ns)`
+    /// （跨盘 `mv`：换 inode 但保留大小与 mtime）。
+    ///
+    /// 返回 `(旧路径, 新路径, 记录)`；`dry_run` 只报告，不改库。
+    pub fn adopt_records<F>(
+        &self,
+        ids: &HashMap<String, FileIdentity>,
+        is_gone: F,
+        dry_run: bool,
+    ) -> Result<Vec<(String, String, Record)>>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        const CHUNK: usize = 300; // 每批 600 个参数，避开 SQLITE_MAX_VARIABLE_NUMBER
+
+        let target: Vec<(&String, &FileIdentity)> = ids.iter().collect();
+        let mut found: HashMap<String, (String, Record)> = HashMap::new(); // 新路径 → (旧路径, 记录)
+
+        let mut by_inode: Vec<(String, FileIdentity)> = Vec::new();
+        let mut by_content: Vec<(String, FileIdentity)> = Vec::new();
+        for (path, id) in &target {
+            if id.has_inode() {
+                by_inode.push(((*path).clone(), **id));
+            }
+            by_content.push(((*path).clone(), **id));
+        }
+
+        let conn = self.lock()?;
+        // ① inode 精确命中
+        for chunk in by_inode.chunks(CHUNK) {
+            let mut sql = String::from(
+                "SELECT path, state, source, message, updated_at, dev, ino, size_bytes, mtime_ns FROM record WHERE (dev, ino) IN (VALUES ",
+            );
+            let mut args: Vec<i64> = Vec::with_capacity(chunk.len() * 2);
+            for (i, (_, id)) in chunk.iter().enumerate() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push_str("(?,?)");
+                args.push(id.dev);
+                args.push(id.ino);
+            }
+            sql.push(')');
+            collect_candidates(&conn, &sql, args, chunk, true, &mut found)?;
+        }
+
+        // ② (size, mtime) 兜底：只给还没点到的条目
+        let rest: Vec<(String, FileIdentity)> = by_content
+            .into_iter()
+            .filter(|(p, _)| !found.contains_key(p))
+            .collect();
+        for chunk in rest.chunks(CHUNK) {
+            let mut sql = String::from(
+                "SELECT path, state, source, message, updated_at, dev, ino, size_bytes, mtime_ns FROM record WHERE (size_bytes, mtime_ns) IN (VALUES ",
+            );
+            let mut args: Vec<i64> = Vec::with_capacity(chunk.len() * 2);
+            for (i, (_, id)) in chunk.iter().enumerate() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push_str("(?,?)");
+                args.push(id.size_bytes);
+                args.push(id.mtime_ns);
+            }
+            sql.push(')');
+            collect_candidates(&conn, &sql, args, chunk, false, &mut found)?;
+        }
+
+        // ③ 过滤：旧文件真的没了 + 新路径确实没记录，再改键
+        let mut out = Vec::new();
+        let mut claimed: Vec<String> = Vec::new();
+        for (new_path, (old_path, rec)) in found {
+            if old_path == new_path || claimed.contains(&old_path) {
+                continue;
+            }
+            if !is_gone(&old_path) {
+                continue;
+            }
+            if !dry_run {
+                let now = crate::now_rfc3339();
+                conn.execute(
+                    "INSERT INTO record(path, state, source, message, updated_at, dev, ino, size_bytes, mtime_ns)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(path) DO UPDATE SET
+                       state=excluded.state, source=excluded.source,
+                       message=excluded.message, updated_at=excluded.updated_at,
+                       dev=excluded.dev, ino=excluded.ino,
+                       size_bytes=excluded.size_bytes, mtime_ns=excluded.mtime_ns",
+                    params![
+                        new_path,
+                        rec.state,
+                        rec.source,
+                        rec.message,
+                        now,
+                        ids.get(&new_path).map(|i| i.dev),
+                        ids.get(&new_path).map(|i| i.ino),
+                        ids.get(&new_path).map(|i| i.size_bytes),
+                        ids.get(&new_path).map(|i| i.mtime_ns)
+                    ],
+                )
+                .map_err(io_err)?;
+                conn.execute("DELETE FROM record WHERE path = ?1", params![old_path])
+                    .map_err(io_err)?;
+            }
+            claimed.push(old_path.clone());
+            out.push((old_path, new_path, rec));
+        }
+        Ok(out)
     }
 
     /// 文件被改名/移动后，把它的记录搬到新路径。
@@ -516,6 +705,67 @@ fn map_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobItem> {
     })
 }
 
+/// `adopt_records` 的查询助手：按 `by_inode` 选出的身份键，把命中的记录行
+/// 回连到本次待认领的新路径上（`found`: 新路径 → (旧路径, 记录)）。
+fn collect_candidates(
+    conn: &Connection,
+    sql: &str,
+    args: Vec<i64>,
+    chunk: &[(String, FileIdentity)],
+    by_inode: bool,
+    found: &mut HashMap<String, (String, Record)>,
+) -> Result<()> {
+    let mut want: HashMap<(i64, i64), &str> = HashMap::with_capacity(chunk.len());
+    for (path, id) in chunk {
+        let key = if by_inode {
+            (id.dev, id.ino)
+        } else {
+            (id.size_bytes, id.mtime_ns)
+        };
+        want.insert(key, path.as_str());
+    }
+    let mut stmt = conn.prepare(sql).map_err(io_err)?;
+    let mut rows = stmt.query(params_from_iter(args)).map_err(io_err)?;
+    while let Some(r) = rows.next().map_err(io_err)? {
+        let id = FileIdentity {
+            dev: r.get::<_, Option<i64>>(5).map_err(io_err)?.unwrap_or(0),
+            ino: r.get::<_, Option<i64>>(6).map_err(io_err)?.unwrap_or(0),
+            size_bytes: r.get::<_, Option<i64>>(7).map_err(io_err)?.unwrap_or(0),
+            mtime_ns: r.get::<_, Option<i64>>(8).map_err(io_err)?.unwrap_or(0),
+        };
+        let key = if by_inode {
+            (id.dev, id.ino)
+        } else {
+            (id.size_bytes, id.mtime_ns)
+        };
+        let Some(new_path) = want.get(&key) else {
+            continue;
+        };
+        if found.contains_key(*new_path) {
+            continue;
+        }
+        let old_path: String = r.get(0).map_err(io_err)?;
+        if old_path == *new_path {
+            continue;
+        }
+        found.insert(
+            (*new_path).to_string(),
+            (
+                old_path.clone(),
+                Record {
+                    path: old_path,
+                    state: r.get(1).map_err(io_err)?,
+                    source: r.get(2).map_err(io_err)?,
+                    message: r.get(3).map_err(io_err)?,
+                    updated_at: r.get(4).map_err(io_err)?,
+                    missing: false,
+                },
+            ),
+        );
+    }
+    Ok(())
+}
+
 fn io_err(e: rusqlite::Error) -> CoreError {
     CoreError::Internal(format!("sqlite: {e}"))
 }
@@ -527,9 +777,9 @@ mod tests {
     #[test]
     fn record_upsert_and_dir_listing() {
         let st = Store::open_memory().unwrap();
-        st.upsert_record("/a/x.flac", "ok", Some("netease"), None).unwrap();
-        st.upsert_record("/a/y.flac", "failed", None, Some("没找到")).unwrap();
-        st.upsert_record("/a/sub/z.flac", "ok", None, None).unwrap();
+        st.upsert_record("/a/x.flac", "ok", Some("netease"), None, None).unwrap();
+        st.upsert_record("/a/y.flac", "failed", None, Some("没找到"), None).unwrap();
+        st.upsert_record("/a/sub/z.flac", "ok", None, None, None).unwrap();
 
         let map = st.records_in_dir("/a").unwrap();
         assert_eq!(map.len(), 2, "只应返回本层");
@@ -537,9 +787,109 @@ mod tests {
         assert_eq!(map["/a/y.flac"].state, "failed");
 
         // 再写一次是更新而不是新增
-        st.upsert_record("/a/x.flac", "skipped", None, None).unwrap();
+        st.upsert_record("/a/x.flac", "skipped", None, None, None).unwrap();
         let map = st.records_in_dir("/a").unwrap();
         assert_eq!(map["/a/x.flac"].state, "skipped");
+    }
+
+    fn id(dev: i64, ino: i64, size: i64, mtime: i64) -> FileIdentity {
+        FileIdentity {
+            dev,
+            ino,
+            size_bytes: size,
+            mtime_ns: mtime,
+        }
+    }
+
+    #[test]
+    fn adopt_records_by_identity() {
+        let st = Store::open_memory().unwrap();
+        st.upsert_record(
+            "/inbox/a.flac",
+            "ok",
+            Some("netease"),
+            None,
+            Some(id(1, 42, 1000, 111)),
+        )
+        .unwrap();
+
+        // 同盘 mv：inode 不变、旧路径消失 → 认领
+        let mut ids = HashMap::new();
+        ids.insert("/sorted/a.flac".to_string(), id(1, 42, 1000, 111));
+        let got = st
+            .adopt_records(&ids, |p| p == "/inbox/a.flac", false)
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "/inbox/a.flac");
+        assert!(st.records_in_dir("/inbox").unwrap().is_empty(), "旧行应被删掉");
+        let map = st.records_in_dir("/sorted").unwrap();
+        assert_eq!(map["/sorted/a.flac"].state, "ok");
+        assert_eq!(map["/sorted/a.flac"].source.as_deref(), Some("netease"));
+
+        // 再认领一次：记录已经在 /sorted/a.flac，不会重复搬
+        assert!(st.adopt_records(&ids, |_| true, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn adopt_records_needs_old_file_gone() {
+        let st = Store::open_memory().unwrap();
+        st.upsert_record(
+            "/inbox/b.flac",
+            "ok",
+            None,
+            None,
+            Some(id(1, 7, 5, 9)),
+        )
+        .unwrap();
+
+        // cp -p 出来的副本：内容一致（size+mtime 相同），但 inode 不同
+        let mut ids = HashMap::new();
+        ids.insert("/sorted/b.flac".to_string(), id(1, 8, 5, 9));
+
+        // 原件还在 → 不许把它的记录抢走
+        assert!(st.adopt_records(&ids, |_| false, false).unwrap().is_empty());
+        assert!(st.records_in_dir("/inbox").unwrap().contains_key("/inbox/b.flac"));
+
+        // dry_run 只报告不改库
+        let got = st
+            .adopt_records(&ids, |p| p == "/inbox/b.flac", true)
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(st.records_in_dir("/inbox").unwrap().contains_key("/inbox/b.flac"));
+
+        // 原件消失 → 走 (size, mtime) 兜底命中
+        let got = st
+            .adopt_records(&ids, |p| p == "/inbox/b.flac", false)
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, "/sorted/b.flac");
+        assert!(st.records_in_dir("/sorted").unwrap().contains_key("/sorted/b.flac"));
+    }
+
+    #[test]
+    fn record_paths_and_legacy_schema_drop() {
+        let st = Store::open_memory().unwrap();
+        st.upsert_record("/a/1.flac", "ok", None, None, None).unwrap();
+        let known = st
+            .record_paths(&["/a/1.flac".to_string(), "/a/2.flac".to_string()])
+            .unwrap();
+        assert!(known.contains("/a/1.flac"));
+        assert!(!known.contains("/a/2.flac"));
+
+        // 旧结构（没有身份列）的库：打开时把 record 丢掉，当作「历史的都未刮削」
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("old.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE record (path TEXT PRIMARY KEY, state TEXT NOT NULL,
+                    source TEXT, message TEXT, updated_at TEXT NOT NULL);
+                 INSERT INTO record VALUES('/a/1.flac','ok',NULL,NULL,'2024-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let st = Store::open(&db).unwrap();
+        assert!(st.records_in_dir("/a").unwrap().is_empty());
     }
 
     #[test]
@@ -550,7 +900,7 @@ mod tests {
         st.rename_record("/a/none.flac", "/b/none.flac").unwrap();
         assert!(st.records_in_dir("/b").unwrap().is_empty());
 
-        st.upsert_record("/a/x.flac", "ok", Some("netease"), None).unwrap();
+        st.upsert_record("/a/x.flac", "ok", Some("netease"), None, None).unwrap();
         st.rename_record("/a/x.flac", "/b/x.flac").unwrap();
 
         assert!(st.records_in_dir("/a").unwrap().is_empty(), "旧行应被删掉");
@@ -566,10 +916,10 @@ mod tests {
     #[test]
     fn records_in_dir_does_not_treat_names_as_patterns() {
         let st = Store::open_memory().unwrap();
-        st.upsert_record("/a/x_1%.flac", "ok", None, None).unwrap();
-        st.upsert_record("/a/xa1b.flac", "ok", None, None).unwrap();
-        st.upsert_record("/a/sub/deep.flac", "ok", None, None).unwrap();
-        st.upsert_record("/ab/other.flac", "ok", None, None).unwrap();
+        st.upsert_record("/a/x_1%.flac", "ok", None, None, None).unwrap();
+        st.upsert_record("/a/xa1b.flac", "ok", None, None, None).unwrap();
+        st.upsert_record("/a/sub/deep.flac", "ok", None, None, None).unwrap();
+        st.upsert_record("/ab/other.flac", "ok", None, None, None).unwrap();
 
         // `_` / `%` 不当通配符，深层与本层以外的目录也不混进来
         let map = st.records_in_dir("/a").unwrap();
@@ -590,7 +940,7 @@ mod tests {
         let st = Store::open_memory().unwrap();
         for i in 0..5 {
             let p = format!("/a/{i}.flac");
-            st.upsert_record(&p, if i % 2 == 0 { "ok" } else { "failed" }, None, None)
+            st.upsert_record(&p, if i % 2 == 0 { "ok" } else { "failed" }, None, None, None)
                 .unwrap();
         }
         let (total, items) = st.records_page("/a", None, 1, 10).unwrap();

@@ -353,6 +353,17 @@ export interface Job {
   items?: Page<JobItem>
 }
 
+/* ---------- §3.20 POST /records/reconcile ---------- */
+
+export interface ReconcileResponse {
+  /** 扫到的音频文件数 */
+  scanned: number
+  /** 其中没有记录、参与认领的条目数 */
+  candidates: number
+  adopted: { from: string; to: string }[]
+  dry_run: boolean
+}
+
 export interface AutotagJobRequest {
   paths: string[]
   recursive?: boolean

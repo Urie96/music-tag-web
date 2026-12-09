@@ -127,7 +127,7 @@ Subsonic API、用户/认证/权限（由反向代理前置）、MySQL、gzip、
 
 | 状态 | 载体 | 原因 |
 |---|---|---|
-| `record`（每文件最近结果） | **SQLite** | 文件列表角标、失败重试依据；需要按目录前缀过滤 + 每次刮削单行更新 |
+| `record`（每文件最近结果 + 文件身份） | **SQLite** | 文件列表角标、失败重试依据；按目录前缀过滤 + 每次刮削单行更新；`dev/ino/size/mtime` 用于文件被 `mv` 后认领（D33） |
 | `job` + `job_item` | **SQLite** | SSE 重连快照、分页看失败明细、重启不丢历史 |
 | 封面暂存 + 缩略图缓存 | **目录里的文件** | 本身就是图片字节，不需要查询 |
 | 配置（library_root / 音源开关 / 限速 / allow_ext） | **TOML** | 启动读一次，不接受运行时修改 |
@@ -145,12 +145,14 @@ Subsonic API、用户/认证/权限（由反向代理前置）、MySQL、gzip、
 三张表（足以支撑全部接口）：
 
 ```sql
-record(path TEXT PRIMARY KEY, state TEXT, source TEXT, message TEXT, updated_at TEXT);
+record(path TEXT PRIMARY KEY, state TEXT, source TEXT, message TEXT, updated_at TEXT,
+       dev INTEGER, ino INTEGER, size_bytes INTEGER, mtime_ns INTEGER);
 job(id TEXT PRIMARY KEY, kind TEXT, state TEXT, request TEXT, progress TEXT,
     error TEXT, created_at TEXT, started_at TEXT, finished_at TEXT);
 job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT,
          score INTEGER, matched TEXT, renamed_to TEXT, message TEXT);
--- INDEX: record(path), job_item(job_id, state), job(created_at DESC)
+-- INDEX: record(path), record(dev, ino), record(size_bytes, mtime_ns),
+--        job_item(job_id, state), job(created_at DESC)
 ```
 
 ---
@@ -324,7 +326,8 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 }
 ```
 
-以 **path** 为主键（唯一）。旧代码以 `parent_path + filename` 为键，文件改名后记录变孤儿 —— v1 在重命名时同步更新记录的主键（§11-D8）。
+以 **path** 为主键（唯一），另存文件身份（`dev`/`ino`/`size_bytes`/`mtime_ns`，见 D33）。
+旧代码以 `parent_path + filename` 为键，文件改名后记录变孤儿 —— v1 在重命名时同步更新记录的主键（§11-D8）。
 
 会迁移记录主键的路径（`Store::rename_record`：同一事务里写新行 + 删旧行）：
 
@@ -401,6 +404,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 - `sort=name` 使用**自然排序**（数字段按数值比较），且大小写、繁简不做变换（避免旧代码 `encode('gbk')` 排序的不可移植性与 `10 < 9` 问题）。
 - 目录恒排在文件之前；排序稳定（同键按 `name` 兜底）。
 - 单目录条目数 > 5000 时返回 `truncated: true` 并截断（避免 NAS 上的巨型目录拖死 UI）。
+- `record` 附带时会顺带做一次**认领**：目录里没有记录的条目会按文件身份（D33）去找「旧路径已消失」的记录并把主键改过来 —— 文件被 `mv` 走后角标仍能亮。这是本接口唯一的写操作，幂等；全库兜底用 `POST /records/reconcile`（§3.20）。
 - **按刮削状态筛在前端做**（`web/src/lib/fileFilter.ts`），服务端不额外加参数：`record` 本来就在响应里，`ok|failed|skipped` 有记录即匹配，`none` 表示没有 `record`（从没刮过）；目录始终保留。需要跨目录按状态查全局记录时用 `GET /records?state=`（§3.17）。
 
 错误：`404 PATH_NOT_FOUND`、`400 PATH_INVALID`、`403 PATH_NOT_DIR`。
@@ -897,6 +901,41 @@ data: {"state":"done","finished_at":"2024-05-01T12:05:00Z"}
 
 ---
 
+### 3.20 `POST /api/v1/records/reconcile`
+
+文件被**应用外**移动/改名（`mv`、文件管理器）之后，`record` 的主键还停在旧路径上。
+这个端点按**文件身份**把「旧路径已消失」的记录认领到新路径（D33）；`fs/list` 只在当前目录做同样的事，
+这个是全库兜底。
+
+```jsonc
+{
+  "paths": ["/"],            // 默认整个曲库根；可给多个文件或目录
+  "recursive": true,         // 目录是否递归（默认 true）
+  "dry_run": true            // 默认 true，只报告不改库
+}
+```
+
+响应 200：
+
+```jsonc
+{
+  "scanned": 12034,          // 扫到的音频文件数
+  "candidates": 87,          // 其中「没有记录、参与认领」的
+  "adopted": [ { "from": "/inbox/a.flac", "to": "/music/A/a.flac" } ],
+  "dry_run": false
+}
+```
+
+匹配规则：
+
+1. `(dev, ino)` 相等 —— 同盘 `mv`/改名，inode 不变，最可靠；
+2. 否则 `(size_bytes, mtime_ns)` 相等 —— 跨盘 `mv`（copy+delete）会换 inode，但保留大小与 mtime；
+3. **只有旧路径真的不存在时才认领** —— 否则 `cp -p` 出来的副本会把原件的记录抢走（顺带避开 inode 复用）。
+
+已有记录的新路径不会被覆盖；`dry_run` 只报告。
+
+---
+
 ## 4. 变量模板
 
 用于 `patch` 里任何字符串字段，以及 `filename`（重命名）与 `rename_template`。
@@ -1106,12 +1145,13 @@ total = title_score + artist_score + album_score
 | SQLite（`record` / `job` / `job_item` 三张表 + 重启恢复） | ✅ |
 | 作业队列 `POST /autotag/jobs`、`GET /jobs`、`GET /jobs/{id}`、SSE `/events`、取消 | ✅ |
 | `GET /records`（`missing` 标记不删数据） | ✅ |
+| `POST /records/reconcile`（文件被 `mv` 后按身份认领，D33） | ✅ |
 | `fs/list` 的 `record` 角标、`PUT /tags` 成功写记录 | ✅ |
 | `PUT /tags/batch`（同步 ≤100 文件 / 超阈值转作业） | ✅ |
 | `POST /tidy`（`dry_run` 默认 true、`skip`/`suffix`/`fail` 三种冲突策略） | ✅ |
 | `POST /lookup/fingerprint`（fpcalc + Acoustid，`fpcalc` 缺失时 503） | ✅ |
 
-至此 v1 契约 **§3.1–§3.18 全部实现**（共 19 个端点，含封面 CRUD）。
+至此 v1 契约 **§3.1–§3.20 全部实现**（共 20 个端点，含封面 CRUD 与记录认领）。
 
 仍未验证：`.ape` / `.mpc` / `.dsf` / `.dff`（ffmpeg 无法生成素材）。其中 APEv2 行为已用 `.wv` 覆盖，DSF/DFF 的 ID3v2 写入需要真实文件补验。
 
@@ -1191,7 +1231,7 @@ total = title_score + artist_score + album_score
 | **D2** | 路径一律相对 `library_root`，响应不暴露宿主机路径 | 旧实现把绝对路径（含 `/app/media`）散落在前后端，迁移目录即全部失效 |
 | **D3** | `TagPatch` 三态：缺省=不改、`null`/`""`/`[]`=清空、值=设置（`null` 的语义见 D27） | 旧实现无法清空已有标签（`if each.get("title")` 把 `""` 当"不改"） |
 | **D4** | 批量刮削改为真异步作业 | 旧 `views.py:208` 直接调用 `batch_auto_tag_task(...)` 未 `.delay()`，整个批量过程阻塞在 HTTP 请求里，必超时 |
-| **D5** | `GET` 永不产生副作用 | 旧 `TaskSerializer.to_representation` 在只读列表里 `Task.objects.filter(...).delete()` |
+| **D5** | `GET` 永不产生副作用 | 旧 `TaskSerializer.to_representation` 在只读列表里 `Task.objects.filter(...).delete()`。**唯一例外**：`fs/list` 会把「身份一致、旧路径已消失」的记录改键到当前路径（D33）—— 不删数据、幂等、重放无副作用，且是「文件被 `mv` 后角标还能亮」的前提 |
 | **D6** | 重命名/整理冲突时**绝不覆盖**，默认 `fail`/`suffix` | 旧 `os.rename`/`shutil.move` 在 POSIX 上静默覆盖同名文件，属数据丢失 |
 | **D7** | 单源失败显式上报（`sources[].ok=false`） | 旧 `except: return []` 让"网络故障"与"没搜到"不可区分，用户无从排查 |
 | **D8** | 记录主键用 path，重命名时同事务更新 | 旧实现按 `parent_path+filename`，改名后记录成孤儿，列表角标错乱。v1 把「写新行 + 删旧行」封在 `Store::rename_record` 的一个事务里，`PUT /tags`、批量写、autotag、`tidy` 四处改名/移动都调它；应用外的改名仍靠 `missing=true`（D24） |
@@ -1204,6 +1244,7 @@ total = title_score + artist_score + album_score
 | **D29** | 试听走 `GET /stream` 直出原始字节 + `Range`，**不做转码** | 转码要引入 ffmpeg 子进程与"为每个请求省一份临时文件"的复杂度，而目的是**试听**而不是播放器产品：浏览器原生能解的（mp3/flac/m4a/ogg/opus/wav）足够覆盖常见场景；ape/wv/mpc/dsf/dff 转码后才可播，但那是"把无损再压一遍"的失真路径，用户真正的消费端是 Navidrome，不是浏览器。服务端只负责分片与头，判断可播性留给前端。 |
 | **D30** | `/stream` 对 FLAC 跳过开头的非标准 ID3v2 块；前端可播性改用 `canPlayType` 探测 | 实测（`She.flac`，26.7 MB，`<ID3v2.3 …>fLaC`）：Chrome/Safari 能放，Firefox 直接 `NS_ERROR_DOM_MEDIA_METADATA_ERR`——它把 ID3 头当 MP3 探，随后放弃。Navidrome/Jellyfin 有同样的 issue（navidrome#1149、navidrome#5320、jellyfin-web#2577），官方建议就是重新封装/去掉 ID3 标签。这里不用 ffmpeg：音频字节没变，只是从 `fLaC` 开始送，零成本且可 `Range` seek；`strip_id3` 写入路径本来就有同样的判定。另外把前端写死的 `PLAYABLE_EXTS` 换成 `Audio().canPlayType()` 探测（navidrome `browserProfile` 的做法），免得浏览器升级后白名单过时。 |
 | **D31** | FLAC 每次写标签后**规整元数据块**：`PADDING` 收到最后、只留一块，长度调到让元数据区总长不变 | lofty 保存时的行为是「跳过旧 VORBIS_COMMENT/PICTURE，其它块（含 PADDING）保持原位，新 tag 块追加到末尾」，于是最常见的 `STREAMINFO, VC, PADDING` 会被写成 `STREAMINFO, PADDING, VC`。RFC 9639 §8.2 允许这种顺序（只有 STREAMINFO 必须在最前），所以不影响解码；但 §8.3 说 padding 的意义就是「预留空间让以后的元数据编辑原地覆盖」，而 lofty 从不复用（上游 issue #445），结果每改一次标签文件就变长一点。实测：`t.flac` 写两次 16,072 → 16,108 → 16,176 B，8 KiB padding 一直没动。现在写完统一重排并调 padding，同样的两次写入文件大小恒定 16,072 B；带 ID3 的 `She.flac` 写一次后文件 = 原件长度 − 9,131（只少了 ID3 前缀），音频字节 MD5 不变。实现上就是「读元数据区 → 去 PADDING 保留其余顺序 → 末尾补一块 PADDING」+ 临时文件 rename，和 `strip_id3` 一个套路；已经规整且长度刚好的文件会被逐字节比较拦下，不重写。 |
+| **D33** | `record` 存文件身份（`dev/ino/size/mtime_ns`），文件被 **`mv` 走**后自动/手动认领，不再只认路径 |路径做主键能保证改名时同步更新（D8），但应用**外**的 `mv` 应用无从得知 from→to。于是写标签成功后 `stat` 一次，把身份存进 `record`；列表里遇到「没有记录」的条目，按 `(dev,ino)`（同盘 mv）或 `(size,mtime_ns)`（跨盘 mv）去认领**旧路径已消失**的记录，命中就用 `rename_record` 改键，角标当场恢复。只认「旧路径消失」的记录，`cp -p` 出来的副本抢不走原件的记录；`dry_run` / 全库兜底走 `POST /records/reconcile`（§3.20）。升级前的库没有身份列，直接丢弃旧 `record`（约定「历史的都当未刮削」），不做数据迁移。 |
 | **D32** | **只写内嵌标签**：移除 `.lrc` 与 `cover-<album>.jpg` 旁挂文件的读写（`sidecar`/`lrc_file`/`cover_file`/`has_sidecar_lrc` 全删） |原来写一次标签要在同一目录里再落两个文件，随之而来的是一堆边界：`.lrc` 与内嵌歌词谁是权威、`cover-<album>.jpg` 已存在时不覆盖却仍在 `written` 里报成功、改名后旁挂文件成为孤儿、`fs/list` 每个文件多一次 `stat` 判 `.lrc` 是否存在。而这些文件对消费端（Navidrome/Jellyfin/手机）都不是必需品 —— 它们读的是内嵌标签。统一成「标签是唯一真相」后，`fs/list` 少一次 syscall/文件，写入路径少一条分支，改名也不会再留下半新半旧的旁挂文件。已存在的旧 `.lrc`/`cover-*` **不会被自动删除**（既不读也不写，留给用户自己清）。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |

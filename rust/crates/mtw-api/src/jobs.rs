@@ -12,6 +12,7 @@ use futures::stream::{self, StreamExt};
 use tokio::sync::broadcast;
 
 use mtw_core::autotag::{self, AutotagConfig};
+use mtw_core::fs::FileIdentity;
 use mtw_core::model::{CoverSpec, Job, JobProgress, TagPatch, WriteRequest};
 use mtw_core::{Library, Store};
 
@@ -158,11 +159,17 @@ pub fn spawn_autotag(
                     if record_path != rel {
                         let _ = store.rename_record(&rel, &record_path);
                     }
+                    let final_abs = outcome
+                        .renamed_to
+                        .as_deref()
+                        .map(Path::new)
+                        .unwrap_or(abs.as_path());
                     let _ = store.upsert_record(
                         &record_path,
                         outcome.state,
                         outcome.source.as_deref(),
                         outcome.message.as_deref(),
+                        FileIdentity::stat(final_abs),
                     );
                 }
             })
@@ -268,8 +275,18 @@ pub fn spawn_batch(
                                         if record_path != rel {
                                             let _ = store.rename_record(&rel, &record_path);
                                         }
-                                        let _ =
-                                            store.upsert_record(&record_path, "ok", None, None);
+                                        let final_abs = r
+                                            .renamed_to
+                                            .as_deref()
+                                            .map(Path::new)
+                                            .unwrap_or(abs.as_path());
+                                        let _ = store.upsert_record(
+                                            &record_path,
+                                            "ok",
+                                            None,
+                                            None,
+                                            FileIdentity::stat(final_abs),
+                                        );
                                     }
                                     let msg = if r.warnings.is_empty() {
                                         None
