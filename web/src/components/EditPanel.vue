@@ -155,10 +155,25 @@ function buildBody(dryRun: boolean): TagsWriteRequest {
 
 const bodyKey = computed(() => JSON.stringify(buildBody(false)))
 
-/** 必须针对「当前这份改动」预览过，才允许真正写入 */
+/** 必须针对「当前这份改动」预览过，才允许真正写入。
+ * 无改动也允许：空 patch 写入仍然是有效操作 —— FLAC 会顺手规整 ID3v2 前缀/PADDING，
+ * 同时把 record 状态推到「已刮削」。 */
 const canWrite = computed(
-  () => hasChanges.value && lastPreview.value !== null && previewKey.value === bodyKey.value,
+  () => lastPreview.value !== null && previewKey.value === bodyKey.value,
 )
+
+/** 预览/写入按钮的提示语（无改动时点它们是有意义的行为，得说清楚） */
+const previewHint = computed(() =>
+  hasChanges.value
+    ? '校验当前这份改动（不落盘）'
+    : '无改动也可预览：看容器会不会被规整（不落盘）',
+)
+const writeHint = computed(() => {
+  if (!canWrite.value) return '先预览当前这份改动'
+  return hasChanges.value
+    ? '写入到文件'
+    : '无字段改动，写入只重存标签（FLAC 顺带去掉非标准 ID3v2）并标记为已刮削'
+})
 
 const errorText = computed(() => {
   const err = write.error.value
@@ -182,11 +197,17 @@ function preview() {
 }
 
 function commit() {
+  // 无改动的写入也有意义（重存标签 / 剥 FLAC 的 ID3v2 / 把状态推到已刮削），给个回馈
+  const noop = !hasChanges.value
   write.mutate(buildBody(false), {
     onSuccess: (result) => {
       lastPreview.value = null
       previewKey.value = null
       if (result.renamed_to) emit('renamed', result.renamed_to)
+      if (noop) {
+        const extra = result.warnings.length ? `：${result.warnings.join('；')}` : ''
+        flash(`无字段改动，已重存标签并标记为已刮削${extra}`)
+      }
     },
   })
 }
@@ -391,12 +412,16 @@ const lyricStats = computed(() => {
 
       <!-- 改动预览：逐字段「旧值 → 新值」，点过「预览」再补上后端校验过的改名结果 -->
       <div
-        v-if="hasChanges"
+        v-if="hasChanges || lastPreview"
         data-test="diff-preview"
         class="max-h-48 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-3 text-xs"
       >
         <p class="text-ink-muted">
           {{ lastPreview ? '预览（未落盘，后端已校验）' : '将写入的改动' }}
+        </p>
+
+        <p v-if="!fieldDiff.length && !coverDiff && !renameDiff" class="text-ink-faint">
+          无字段改动 · 写入会重存标签（FLAC 顺带规整 ID3v2/PADDING）并标记为已刮削
         </p>
 
         <div v-for="row in fieldDiff" :key="row.key" class="flex items-baseline gap-1.5">
@@ -446,7 +471,8 @@ const lyricStats = computed(() => {
         </span>
         <button
           class="btn ml-auto"
-          :disabled="!hasChanges || write.isPending.value || !writable"
+          :disabled="write.isPending.value || !writable"
+          :title="previewHint"
           @click="preview"
         >
           预览
@@ -454,7 +480,7 @@ const lyricStats = computed(() => {
         <button
           class="btn btn-primary"
           :disabled="!canWrite || write.isPending.value || !writable"
-          :title="canWrite ? '写入到文件' : '先预览当前这份改动'"
+          :title="writeHint"
           @click="commit"
         >
           {{ write.isPending.value ? '写入中…' : '写入' }}

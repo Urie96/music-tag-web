@@ -60,16 +60,44 @@ const metaPayload = {
 }
 
 const requested: string[] = []
+/** 每次 `PUT /tags` 的请求体（按顺序） */
+const writes: Array<{ dry_run: boolean; patch: Record<string, unknown> }> = []
+
+function writeResult(dryRun: boolean) {
+  return {
+    path: '/inbox/01.flac',
+    renamed_to: null,
+    written: [],
+    cleared: [],
+    unchanged: [],
+    warnings: dryRun
+      ? ['dry_run：将剥离非标准 ID3v2 块（9131 字节）']
+      : ['已剥离非标准 ID3v2 块（前缀 9131 字节）'],
+    dry_run: dryRun,
+  }
+}
 
 beforeEach(() => {
   requested.length = 0
+  writes.length = 0
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
       requested.push(url)
       if (url.includes('/api/v1/meta')) return new Response(JSON.stringify(metaPayload))
-      if (url.includes('/api/v1/tags')) return new Response(JSON.stringify(tagsPayload))
+      if (url.includes('/api/v1/tags')) {
+        if (method === 'PUT') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            dry_run?: boolean
+            patch?: Record<string, unknown>
+          }
+          writes.push({ dry_run: Boolean(body.dry_run), patch: body.patch ?? {} })
+          return new Response(JSON.stringify(writeResult(Boolean(body.dry_run))))
+        }
+        return new Response(JSON.stringify(tagsPayload))
+      }
       return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'no' } }), {
         status: 404,
       })
@@ -153,9 +181,52 @@ describe('改动预览', () => {
     expect(box).toContain('2 行')
   })
 
-  it('没改动时不显示预览框', async () => {
+  it('没改动且没预览时不显示预览框', async () => {
     const wrapper = mountPanel()
     await flushPromises()
     expect(wrapper.find('[data-test="diff-preview"]').exists()).toBe(false)
+  })
+})
+
+describe('无改动也能写入（规整 FLAC 的 ID3v2、把状态推到已刮削）', () => {
+  const button = (wrapper: ReturnType<typeof mountPanel>, label: string) =>
+    wrapper.findAll('button').find((b) => b.text() === label)!
+
+  it('没改动时「预览」仍可点，且发的是 dry_run 请求', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const preview = button(wrapper, '预览')
+    expect(preview.attributes('disabled')).toBeUndefined()
+
+    await preview.trigger('click')
+    await flushPromises()
+
+    expect(writes).toHaveLength(1)
+    expect(writes[0]!.dry_run).toBe(true)
+    expect(writes[0]!.patch).toEqual({})
+    // 无字段改动时 preview 也要有反馈（框里会说没改动，并带上后端的 dry_run 警告）
+    const box = wrapper.find('[data-test="diff-preview"]').text()
+    expect(box).toContain('无字段改动')
+    expect(box).toContain('ID3v2')
+  })
+
+  it('没改动时先预览再写入，写入请求 dry_run=false', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    // 没预览过之前，写入仍是禁用的
+    expect(button(wrapper, '写入').attributes('disabled')).toBeDefined()
+
+    await button(wrapper, '预览').trigger('click')
+    await flushPromises()
+
+    const write = button(wrapper, '写入')
+    expect(write.attributes('disabled')).toBeUndefined()
+    await write.trigger('click')
+    await flushPromises()
+
+    expect(writes.map((w) => w.dry_run)).toEqual([true, false])
+    expect(wrapper.text()).toContain('标记为已刮削')
   })
 })

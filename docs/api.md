@@ -476,6 +476,8 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 | `dry_run` | `false` | 只校验+返回将要发生的变更，**不落盘、也不写 record**（预览不该让文件变成「已刮削」，模板改名也不搬记录） |
 | `strip_id3` | `true` | FLAC 开头的非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过来，然后剥掉整块（§7.4 规则 7） |
 
+- **空 `patch` 的写入是有效操作**：前端「预览 → 写入」两步在**没有任何字段改动时也可以点**。`dry_run:false` 的空写入仍然会重存标签（FLAC 顺带剥掉非标准 ID3v2 前缀、规整 PADDING，D30/D31），并把 `record` 置为 `ok`（「已刮削」）。这是给「读得出但容器不干净」的文件（如 `She.flac`）准备的入口；`dry_run:true` 依旧不写 record（D35）。
+
 响应 200：
 
 ```jsonc
@@ -1248,6 +1250,7 @@ total = title_score + artist_score + album_score
 | **D31** | FLAC 每次写标签后**规整元数据块**：`PADDING` 收到最后、只留一块，长度调到让元数据区总长不变 | lofty 保存时的行为是「跳过旧 VORBIS_COMMENT/PICTURE，其它块（含 PADDING）保持原位，新 tag 块追加到末尾」，于是最常见的 `STREAMINFO, VC, PADDING` 会被写成 `STREAMINFO, PADDING, VC`。RFC 9639 §8.2 允许这种顺序（只有 STREAMINFO 必须在最前），所以不影响解码；但 §8.3 说 padding 的意义就是「预留空间让以后的元数据编辑原地覆盖」，而 lofty 从不复用（上游 issue #445），结果每改一次标签文件就变长一点。实测：`t.flac` 写两次 16,072 → 16,108 → 16,176 B，8 KiB padding 一直没动。现在写完统一重排并调 padding，同样的两次写入文件大小恒定 16,072 B；带 ID3 的 `She.flac` 写一次后文件 = 原件长度 − 9,131（只少了 ID3 前缀），音频字节 MD5 不变。实现上就是「读元数据区 → 去 PADDING 保留其余顺序 → 末尾补一块 PADDING」+ 临时文件 rename，和 `strip_id3` 一个套路；已经规整且长度刚好的文件会被逐字节比较拦下，不重写。 |
 | **D33** | `record` 存文件身份（`dev/ino/size/mtime_ns`），文件被 **`mv` 走**后自动/手动认领，不再只认路径 |路径做主键能保证改名时同步更新（D8），但应用**外**的 `mv` 应用无从得知 from→to。于是写标签成功后 `stat` 一次，把身份存进 `record`；列表里遇到「没有记录」的条目，按 `(dev,ino)`（同盘 mv）或 `(size,mtime_ns)`（跨盘 mv）去认领**旧路径已消失**的记录，命中就用 `rename_record` 改键，角标当场恢复。只认「旧路径消失」的记录，`cp -p` 出来的副本抢不走原件的记录；`dry_run` / 全库兜底走 `POST /records/reconcile`（§3.20）。升级前的库没有身份列，直接丢弃旧 `record`（约定「历史的都当未刮削」），不做数据迁移。 |
 | **D32** | **只写内嵌标签**：移除 `.lrc` 与 `cover-<album>.jpg` 旁挂文件的读写（`sidecar`/`lrc_file`/`cover_file`/`has_sidecar_lrc` 全删） |原来写一次标签要在同一目录里再落两个文件，随之而来的是一堆边界：`.lrc` 与内嵌歌词谁是权威、`cover-<album>.jpg` 已存在时不覆盖却仍在 `written` 里报成功、改名后旁挂文件成为孤儿、`fs/list` 每个文件多一次 `stat` 判 `.lrc` 是否存在。而这些文件对消费端（Navidrome/Jellyfin/手机）都不是必需品 —— 它们读的是内嵌标签。统一成「标签是唯一真相」后，`fs/list` 少一次 syscall/文件，写入路径少一条分支，改名也不会再留下半新半旧的旁挂文件。已存在的旧 `.lrc`/`cover-*` **不会被自动删除**（既不读也不写，留给用户自己清）。 |
+| **D35** | **无改动的写入是有效操作**：前端「预览/写入」不再被 `hasChanges` 拦住，空 `patch` 也能 `dry_run:false` 落盘 | 现实需求：「读得出但容器不干净」的文件（`<ID3v2.3>fLaC`、每改一次就变长的 PADDING）只能靠一次写入顺带修掉，而 `record` 的「已刮削」也只在**真正写入**时才置 `ok`。若按钮被「没有改动」禁用，用户就只能为了修容器去随便改一个字段。语义上没破例：`dry_run:true` 仍然只校验不落盘、不写 record，预览不会让文件变「已刮削」。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |
