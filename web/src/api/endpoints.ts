@@ -63,11 +63,46 @@ export const streamUrl = (path: string) => {
   return `/api/v1/stream?${usp.toString()}`
 }
 
-/** 浏览器原生能解的容器（ape/wv/mpc/dsf/dff 放不了，见 docs/api.md §3.19） */
+/**
+ * 容器 → 探测用的 MIME 链。**不硬编码“能播哪些格式”**，运行时问浏览器
+ * （`Audio().canPlayType()`，和 navidrome 的 `browserProfile` 一个思路）:
+ * 同一个 flac，Chrome/Firefox/Safari 13+ 都报 `probably`，老 Safari 报空；
+ * m4a 在没装 AAC 解码器的 Linux Firefox 上也会诚实地报空。
+ */
+const CONTAINER_PROBES: Record<string, readonly string[]> = {
+  flac: ['audio/flac', 'audio/x-flac'],
+  mp3: ['audio/mpeg', 'audio/mp3'],
+  m4a: ['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4', 'audio/x-m4a'],
+  mp4: ['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4'],
+  ogg: ['audio/ogg; codecs="vorbis"', 'audio/ogg'],
+  opus: ['audio/ogg; codecs="opus"', 'audio/opus'],
+  wav: ['audio/wav', 'audio/x-wav'],
+}
+
+/** 探针不可用时的保守表（ape/wv/mpc/dsf/dff 浏览器解不了，见 docs/api.md §3.19） */
 export const PLAYABLE_EXTS = ['flac', 'mp3', 'm4a', 'mp4', 'ogg', 'opus', 'wav'] as const
 
-export const isPlayable = (ext: string | null | undefined) =>
-  !!ext && (PLAYABLE_EXTS as readonly string[]).includes(ext.toLowerCase())
+let probe: HTMLAudioElement | null | undefined
+
+function probeElement(): HTMLAudioElement | null {
+  if (probe === undefined) probe = typeof Audio === 'function' ? new Audio() : null
+  return probe
+}
+
+/** 浏览器能不能解这个容器（ext 不带点，大小写不敏感） */
+export const isPlayable = (ext: string | null | undefined) => {
+  if (!ext) return false
+  const container = ext.toLowerCase()
+  const mimes = CONTAINER_PROBES[container]
+  if (!mimes) return false
+
+  const el = probeElement()
+  // 没媒体实现（SSR）或实现是空壳（happy-dom 任何格式都返回 ''）→ 退回静态表
+  if (!el || typeof el.canPlayType !== 'function' || el.canPlayType('audio/mpeg') === '') {
+    return (PLAYABLE_EXTS as readonly string[]).includes(container)
+  }
+  return mimes.some((mime) => el.canPlayType(mime) !== '')
+}
 
 /* §3.7 / §3.8 */
 export const uploadCover = (file: File, format: 'jpeg' | 'png' | 'keep' = 'jpeg', maxEdge = 2048) => {

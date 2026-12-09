@@ -876,12 +876,16 @@ data: {"state":"done","finished_at":"2024-05-01T12:05:00Z"}
 - 非 `bytes` 单位的 `Range` 视为没写，返回 `200` 整段。
 - **流式输出**（64 KiB 分块），不把整个文件读进内存：DSF/DFF 动辄几百 MB。
 - `HEAD` 与 `GET` 同头，无 body。
+- **FLAC 开头的非标准 ID3v2 块会被跳过**（D30）：`<ID3v2.3 …>fLaC` 布局里，`Content-Length`/
+  `Content-Range` 与 `Range` 都算在切掉前缀之后的音频字节上（浏览器看到的是一个以 `fLaC`
+  开头的资源）。没有前缀、或前缀后不跟 `fLaC` 时原样输出。
 
 错误：`404 PATH_NOT_FOUND`、`400 PATH_INVALID`、`403 PATH_NOT_DIR`、`415 UNSUPPORTED_FORMAT`、
 `416 RANGE_NOT_SATISFIABLE`。
 
-> 浏览器只能解 mp3 / flac / m4a / ogg / opus / wav；ape / wv / mpc / dsf / dff 接口照样能吐字节，
-> 但前端会提示"该容器浏览器无法试听"。服务端不判断可播性，也不转码（§9、D29）。
+> 可播性不在服务端判断：前端用 `Audio().canPlayType()` 探当前浏览器（navidrome 的
+> `browserProfile` 同一思路），探到的容器才给播放器，否则只给提示。mp3 / flac / m4a /
+> ogg / opus / wav 在现代浏览器里都能放；ape / wv / mpc / dsf / dff 放不了。服务端不转码（§9、D29）。
 
 ---
 
@@ -1047,7 +1051,7 @@ total = title_score + artist_score + album_score
 4. **WAV / AIFF 必须显式插入 Id3v2 标签**：WAV 默认主标签是 `RiffInfo`（写不了歌词/多值），AIFF 初始根本没标签。
 5. **APEv2 必须走专用 `ApeTag`**：写多值/封面前提是直接操作 `ApeTag`；封面要手工组装 `"cover.jpg" + \0 + 图片字节` 写入 `Cover Art (Front)`，走通用 `Picture` 转换会丢失（见 D19）。APEv2 没有独立的 `TrackTotal` 键，用 `Track = "1/10"` 形式携带总数。
 6. **非标准歌词帧要迁移**：`TXXX:lyrics`（网易云等 tagger 写的，实际曲库里很常见）不在 lofty 的 `ItemKey` 映射表里，读取时要兜底识别，写 `lyrics` 时连同旧帧一起删掉 —— 否则清空歌词后回退读取会把它「复活」。
-7. **FLAC 开头不许留 ID3v2**：规范里 FLAC 只有 Vorbis comment（Xiph FAQ：FLAC tags 是唯一"必需且保证支持"的标签系统，参考解码器只是容错跳过 ID3）。实际曲库里存在 `<ID3v2.3 …>fLaC` 这种外部工具（网易云那套）写的文件，两套标签会互相矛盾（同一文件两个 album）。`strip_id3` 默认开：写入时先把 Vorbis 缺的字段从 ID3 块搬过来，保存后按 `10 + ID3Size (+footer)` 字节切片剥掉前缀（临时文件 + rename，不动音频数据）。
+7. **FLAC 开头不许留 ID3v2**：规范里 FLAC 只有 Vorbis comment（Xiph FAQ：FLAC tags 是唯一"必需且保证支持"的标签系统，参考解码器只是容错跳过 ID3）。实际曲库里存在 `<ID3v2.3 …>fLaC` 这种外部工具（网易云那套）写的文件，两套标签会互相矛盾（同一文件两个 album）。`strip_id3` 默认开：写入时先把 Vorbis 缺的字段从 ID3 块搬过来，保存后按 `10 + ID3Size (+footer)` 字节切片剥掉前缀（临时文件 + rename，不动音频数据）。**没写标签时也不妨碍试听**：`/stream` 直出时同样跳过这段前缀，否则 Firefox 放不了（§3.19、D30）。
 
 ### 7.5 实测记录（lofty 0.26.0，本机 ffmpeg 生成素材）
 
@@ -1189,6 +1193,7 @@ total = title_score + artist_score + album_score
 | **D28** | 响应字段**不省略**：文档里出现的数组恒返回 `[]`、可空字段恒返回 `null` | 早期实现用 `skip_serializing_if` 省掉空数组/空值（如 `warnings`、`genre`、`JobItem.source`），前端按文档访问 `warnings.length` 直接抛异常，整个编辑面板渲染失败、UI 停在"读取标签…"上且没有任何错误提示。省下的是几十字节，代价是客户端要到处判 `undefined`，且一升级就静默崩。 |
 | **D27** | `TagPatch` 的清空信号：**缺省=不改，`null`/`""`/`[]`=清空**；纯空白串一并按清空处理 | 原文档把「缺省」和 `null` 写成同一个意思（都是不改），但这两个在 JSON 里是可区分的，后端实现也用 `null` 表示清空；且 `text()` 早期对 `""` 是先删 key 再写空串，读回来是 `Some("")` 而不是 `None`，等于「清空」清不干净。现统一为：只有缺省才是不改，`null` 和 `""`/`[]`/纯空白都删除该 tag。前端因此**必须省略未修改字段**，不能填 `null`——否则会静默清空用户标签。 |
 | **D29** | 试听走 `GET /stream` 直出原始字节 + `Range`，**不做转码** | 转码要引入 ffmpeg 子进程与"为每个请求省一份临时文件"的复杂度，而目的是**试听**而不是播放器产品：浏览器原生能解的（mp3/flac/m4a/ogg/opus/wav）足够覆盖常见场景；ape/wv/mpc/dsf/dff 转码后才可播，但那是"把无损再压一遍"的失真路径，用户真正的消费端是 Navidrome，不是浏览器。服务端只负责分片与头，判断可播性留给前端。 |
+| **D30** | `/stream` 对 FLAC 跳过开头的非标准 ID3v2 块；前端可播性改用 `canPlayType` 探测 | 实测（`She.flac`，26.7 MB，`<ID3v2.3 …>fLaC`）：Chrome/Safari 能放，Firefox 直接 `NS_ERROR_DOM_MEDIA_METADATA_ERR`——它把 ID3 头当 MP3 探，随后放弃。Navidrome/Jellyfin 有同样的 issue（navidrome#1149、navidrome#5320、jellyfin-web#2577），官方建议就是重新封装/去掉 ID3 标签。这里不用 ffmpeg：音频字节没变，只是从 `fLaC` 开始送，零成本且可 `Range` seek；`strip_id3` 写入路径本来就有同样的判定。另外把前端写死的 `PLAYABLE_EXTS` 换成 `Audio().canPlayType()` 探测（navidrome `browserProfile` 的做法），免得浏览器升级后白名单过时。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |

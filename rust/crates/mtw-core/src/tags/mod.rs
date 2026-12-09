@@ -212,11 +212,12 @@ pub(crate) fn is_lyrics_description(desc: &str) -> bool {
     LYRICS_DESCRIPTIONS.contains(&desc.as_str())
 }
 
-/// 文件开头那段 ID3v2 块占多少字节（没有就返回 `None`）。
-pub(crate) fn id3_prefix_len(path: &Path) -> Option<u64> {
-    use std::io::Read;
-    let mut head = [0u8; 10];
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+/// 10 字节的 ID3v2 头 → 整个块占多少字节（含 header 与可选 footer）。
+/// 不是 ID3v2 头（前 3 字节不是 `ID3`）时返回 `None`。
+///
+/// `/stream` 直出 FLAC 时也用它：`<ID3v2.3 …>fLaC` 这种非标准布局 Firefox 会拒绝，
+/// 需要跳过这段前缀再送音频字节（见 `docs/api.md` §3.19、D30）。
+pub fn id3_block_len(head: &[u8; 10]) -> Option<u64> {
     if &head[..3] != b"ID3" {
         return None;
     }
@@ -227,6 +228,14 @@ pub(crate) fn id3_prefix_len(path: &Path) -> Option<u64> {
     // 标志位 0x10 = 有 footer（仅 v2.4）
     let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
     Some(10 + size + footer)
+}
+
+/// 文件开头那段 ID3v2 块占多少字节（没有就返回 `None`）。
+pub(crate) fn id3_prefix_len(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut head = [0u8; 10];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    id3_block_len(&head)
 }
 
 /// FLAC 开头那段非标准 ID3v2 块的内容（规范里 FLAC 只能有 Vorbis comment）。
@@ -363,5 +372,27 @@ mod tests {
         assert_eq!(detect_language("这是中文歌词"), Some("中文"));
         assert_eq!(detect_language("hello world"), Some("英文"));
         assert_eq!(detect_language("1234"), None);
+    }
+
+    #[test]
+    fn id3_block_size() {
+        // syncsafe 编码：每字节只用低 7 位
+        fn head(version: u8, flags: u8, size: u32) -> [u8; 10] {
+            let mut h = [0u8; 10];
+            h[..3].copy_from_slice(b"ID3");
+            h[3] = version;
+            h[5] = flags;
+            for i in 0..4 {
+                h[6 + i] = ((size >> (7 * (3 - i))) & 0x7f) as u8;
+            }
+            h
+        }
+
+        // 实测 `She.flac`：ID3v2.3 + 9121 字节标签体
+        assert_eq!(id3_block_len(&head(3, 0, 9121)), Some(10 + 9121));
+        // v2.4 带 footer：10 + size + 10
+        assert_eq!(id3_block_len(&head(4, 0x10, 20)), Some(40));
+        // 不是 ID3：`fLaC` 开头的标准文件
+        assert_eq!(id3_block_len(b"fLaC\x00\x00\x00\x22\x00\x00"), None);
     }
 }

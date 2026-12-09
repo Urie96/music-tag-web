@@ -1118,6 +1118,7 @@ fn audio_mime(ext: &str) -> &'static str {
 }
 
 /// `GET /api/v1/stream?path=`：原样吐文件字节，支持 `Range` 以便 seek，**不转码**（§3.19）。
+/// 唯一的“处理”是把 FLAC 开头的非标准 ID3v2 块切掉（D30）。
 async fn stream_audio(
     State(st): State<Shared>,
     Query(q): Query<StreamQuery>,
@@ -1144,7 +1145,18 @@ async fn stream_audio(
         Ok(m) => m,
         Err(e) => return fail(CoreError::Io(e), Some(q.path)),
     };
-    let total = meta.len();
+    let full_len = meta.len();
+    // FLAC 规范里文件必须以 `fLaC` 开头，但不少工具（网易云那套）会先塞一个 ID3v2 块：
+    // `<ID3v2.3 …>fLaC`。Chrome/Safari 容错能放，Firefox 直接报
+    // NS_ERROR_DOM_MEDIA_METADATA_ERR（不要问为什么，它把 ID3 当 MP3 探了）。
+    // 播放器只需要后面的音频字节，所以直出时把这半段非标准前缀切掉 —— 等价于
+    // `ffmpeg -i in.flac -vn -acodec copy -f flac -`，但只是字节偏移，不用起进程（D30）。
+    let skip = if ext == "flac" {
+        flac_audio_offset(&abs, full_len).await
+    } else {
+        0
+    };
+    let total = full_len - skip;
     let mime = audio_mime(&ext);
     let last_modified = meta.modified().ok().map(|t| {
         // RFC 7231 IMF-fixdate
@@ -1177,8 +1189,8 @@ async fn stream_audio(
         Ok(f) => f,
         Err(e) => return fail(CoreError::Io(e), Some(q.path)),
     };
-    if start > 0 {
-        if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+    if skip + start > 0 {
+        if let Err(e) = file.seek(std::io::SeekFrom::Start(skip + start)).await {
             return fail(CoreError::Io(e), Some(q.path));
         }
     }
@@ -1211,6 +1223,33 @@ async fn stream_audio(
         );
     }
     resp
+}
+
+/// FLAC 直出时应该从哪个字节开始送：跳过开头的非标准 ID3v2 块。
+/// 返回 `0` 表示原样送（没有前缀，或前缀之后不是 `fLaC`，宁可不动）。
+async fn flac_audio_offset(abs: &std::path::Path, file_len: u64) -> u64 {
+    let Ok(mut f) = tokio::fs::File::open(abs).await else {
+        return 0;
+    };
+    let mut head = [0u8; 10];
+    if f.read_exact(&mut head).await.is_err() {
+        return 0;
+    }
+    let Some(skip) = mtw_core::id3_block_len(&head) else {
+        return 0;
+    };
+    // 整块都比文件大：不是 ID3 前缀，是别的东西
+    if skip >= file_len {
+        return 0;
+    }
+    if f.seek(std::io::SeekFrom::Start(skip)).await.is_err() {
+        return 0;
+    }
+    let mut magic = [0u8; 4];
+    if f.read_exact(&mut magic).await.is_err() || &magic != b"fLaC" {
+        return 0;
+    }
+    skip
 }
 
 /// 极简 IMF-fixdate 格式化（避免为了一行头引入 httpdate 依赖）。
@@ -1491,7 +1530,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_mime, civil_from_days, parse_range, RangeSpec};
+    use super::{audio_mime, civil_from_days, flac_audio_offset, parse_range, RangeSpec};
 
     fn p(header: &str, total: u64) -> RangeSpec {
         parse_range(Some(header), total)
@@ -1537,5 +1576,46 @@ mod tests {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_714_564_800);
         assert_eq!(super::httpdate_of(t), "Wed, 01 May 2024 12:00:00 GMT");
         assert_eq!(civil_from_days(19_844), (2024, 5, 1));
+    }
+
+    fn tmp_flac(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("mtw-{name}-{}.flac", std::process::id()));
+        std::fs::write(&p, bytes).expect("写临时文件");
+        p
+    }
+
+    fn id3_head(size: u32) -> [u8; 10] {
+        let mut h = [0u8; 10];
+        h[..3].copy_from_slice(b"ID3");
+        h[3] = 3;
+        for i in 0..4 {
+            h[6 + i] = ((size >> (7 * (3 - i))) & 0x7f) as u8;
+        }
+        h
+    }
+
+    #[tokio::test]
+    async fn flac_stream_skips_nonstandard_id3_prefix() {
+        // `<ID3v2.3 …>fLaC`：跳过整个 ID3 块
+        let mut bytes = id3_head(100).to_vec();
+        bytes.extend_from_slice(&[0u8; 100]);
+        bytes.extend_from_slice(b"fLaC\x00\x00\x00\x22rest");
+        let len = bytes.len() as u64;
+        let p = tmp_flac("id3", &bytes);
+        assert_eq!(flac_audio_offset(&p, len).await, 110);
+        std::fs::remove_file(&p).ok();
+
+        // 标准 FLAC：不动
+        let p = tmp_flac("plain", b"fLaC\x00\x00\x00\x22rest");
+        assert_eq!(flac_audio_offset(&p, 13).await, 0);
+        std::fs::remove_file(&p).ok();
+
+        // ID3 后面不是 `fLaC`（比如 Ogg）：宁可原样送
+        let mut bytes = id3_head(4).to_vec();
+        bytes.extend_from_slice(b"\0\0\0\0OggS");
+        let len = bytes.len() as u64;
+        let p = tmp_flac("notflac", &bytes);
+        assert_eq!(flac_audio_offset(&p, len).await, 0);
+        std::fs::remove_file(&p).ok();
     }
 }

@@ -18,7 +18,7 @@ pub use error::{CoreError, Result};
 pub use model::*;
 pub use paths::Library;
 pub use store::Store;
-pub use tags::{read, write, ALLOW_EXT};
+pub use tags::{id3_block_len, read, write, ALLOW_EXT};
 
 /// 当前时间（RFC3339 UTC，秒级）。
 pub fn now_rfc3339() -> String {
