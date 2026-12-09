@@ -273,6 +273,65 @@ fn list_flat(library: &Library, dir: &Path, opts: &ListOptions) -> Result<ListRe
     })
 }
 
+/// 单个删除结果（`POST /fs/delete`，§3.21）。
+#[derive(Debug, Clone)]
+pub struct DeleteOutcome {
+    pub path: String,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+/// 从曲库里删文件。
+///
+/// * 只删**文件**：目录一律拒绝（递归删目录太危险，需要时让用户自己 ssh 处理）；
+/// * 路径必须在曲库内（`Library::resolve_existing` 已经拦掉 `..` 与符号链接逃逸）；
+/// * 一条失败不影响其它条目，逐条返回结果；`dry_run` 只做校验。
+pub fn delete_many(library: &Library, paths: &[String], dry_run: bool) -> Vec<DeleteOutcome> {
+    let mut out = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let abs = match library.resolve_existing(rel) {
+            Ok(p) => p,
+            Err(e) => {
+                out.push(DeleteOutcome {
+                    path: rel.clone(),
+                    ok: false,
+                    error: Some(e.to_string()),
+                });
+                continue;
+            }
+        };
+        if abs.is_dir() {
+            out.push(DeleteOutcome {
+                path: rel.clone(),
+                ok: false,
+                error: Some("只支持删除文件，不支持删除目录".into()),
+            });
+            continue;
+        }
+        if dry_run {
+            out.push(DeleteOutcome {
+                path: rel.clone(),
+                ok: true,
+                error: None,
+            });
+            continue;
+        }
+        match std::fs::remove_file(&abs) {
+            Ok(()) => out.push(DeleteOutcome {
+                path: rel.clone(),
+                ok: true,
+                error: None,
+            }),
+            Err(e) => out.push(DeleteOutcome {
+                path: rel.clone(),
+                ok: false,
+                error: Some(format!("删除失败: {e}")),
+            }),
+        }
+    }
+    out
+}
+
 fn sort_entries(entries: &mut [FileEntry], opts: &ListOptions) {
     match opts.sort {
         SortBy::Name => entries.sort_by(|a, b| natural_cmp(&a.name, &b.name)),
@@ -383,6 +442,31 @@ mod tests {
         }
         let lib = Library::new(dir.path().to_path_buf(), "测试库".to_string()).unwrap();
         (dir, lib)
+    }
+
+    #[test]
+    fn delete_only_files_and_never_dirs() {
+        let (d, lib) = tmp_lib(&["/a.flac", "/sub/b.flac"]);
+        let out = delete_many(
+            &lib,
+            &[
+                "/a.flac".into(),
+                "/sub".into(),
+                "/missing.flac".into(),
+            ],
+            true,
+        );
+        assert_eq!(out.len(), 3);
+        assert!(out[0].ok, "dry_run 下存在即通过");
+        assert!(!out[1].ok, "目录必须拒绝");
+        assert!(!out[2].ok, "不存在的路径要报错");
+        assert!(d.path().join("a.flac").exists(), "dry_run 不落盘");
+
+        let out = delete_many(&lib, &["/a.flac".into(), "/sub/b.flac".into()], false);
+        assert!(out.iter().all(|o| o.ok), "{out:?}");
+        assert!(!d.path().join("a.flac").exists());
+        assert!(!d.path().join("sub/b.flac").exists());
+        assert!(d.path().join("sub").is_dir(), "目录本身还在");
     }
 
     #[test]

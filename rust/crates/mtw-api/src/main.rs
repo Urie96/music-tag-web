@@ -34,6 +34,7 @@ fn router(state: Shared) -> Router {
     Router::new()
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/fs/list", get(list))
+        .route("/api/v1/fs/delete", post(delete_files))
         .route("/api/v1/tags", get(get_tags).put(put_tags))
         .route("/api/v1/cover", get(get_cover))
         .route("/api/v1/stream", get(stream_audio))
@@ -201,6 +202,39 @@ async fn list(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Response 
         }
         Err(e) => fail(e, Some(q.path)),
     }
+}
+
+#[derive(Deserialize)]
+struct DeleteBody {
+    paths: Vec<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /fs/delete`（§3.21）：从曲库里删文件。只删文件、不删目录、不进回收站。
+async fn delete_files(State(st): State<Shared>, Json(body): Json<DeleteBody>) -> Response {
+    if body.paths.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "paths 不能为空"}})),
+        )
+            .into_response();
+    }
+    let outcomes = fs::delete_many(&st.lib, &body.paths, body.dry_run);
+    // 删成功的顺手清掉 record（dry_run 不动）
+    if !body.dry_run {
+        for o in outcomes.iter().filter(|o| o.ok) {
+            let _ = st.store.delete_record(&o.path);
+        }
+    }
+    Json(json!({
+        "items": outcomes
+            .iter()
+            .map(|o| json!({"path": o.path, "ok": o.ok, "error": o.error}))
+            .collect::<Vec<_>>(),
+        "dry_run": body.dry_run,
+    }))
+    .into_response()
 }
 
 // ---------------- GET/PUT /tags ----------------

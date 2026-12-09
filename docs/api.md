@@ -17,6 +17,7 @@
 | 目录浏览 | 实时 `readdir`，不建索引 |
 | 标签读 | 全格式读取 |
 | 标签写 | 单条 / 批量，含变量模板、文件重命名；**只写内嵌标签，不写任何旁挂文件**（D32） |
+| 删除 | `POST /fs/delete` 删文件（不是删目录、不进回收站，D37） |
 | 在线刮削 | 网易云 / 咪咕 / QQ音乐 / 酷狗 + Acoustid 指纹 |
 | 智能刮削 | 多源并发 + 打分排序 |
 | 歌词 | 拉取、写入（**不翻译**） |
@@ -940,6 +941,38 @@ data: {"state":"done","finished_at":"2024-05-01T12:05:00Z"}
 
 ---
 
+### 3.21 `POST /api/v1/fs/delete`
+
+从曲库里**真正删掉文件**（`remove_file`，没有回收站）。用于清掉坏文件/重复文件。
+
+```jsonc
+{
+  "paths": ["/儿歌/宝宝巴士 - 五指歌.mp3"],
+  "dry_run": false           // 可选，只校验不删
+}
+```
+
+响应 200（逐条结果，一条失败不影响其它）：
+
+```jsonc
+{
+  "items": [
+    { "path": "/儿歌/宝宝巴士 - 五指歌.mp3", "ok": true,  "error": null },
+    { "path": "/儿歌",                    "ok": false, "error": "只支持删除文件，不支持删除目录" }
+  ],
+  "dry_run": false
+}
+```
+
+规则：
+
+- **只删文件**：目录一律拒绝（递归删目录的风险不值得，需要时自己 ssh）。
+- 路径必须在曲库内：`..`、符号链接逃逸由 `Library::resolve_existing` 拦掉（`404 PATH_NOT_FOUND` / `400 PATH_INVALID`）。
+- 删成功后同时清掉该文件的 `record`（角标不会留成 `missing`）。
+- 不做回收站/软删除：前端必须二次确认。
+
+---
+
 ## 4. 变量模板
 
 用于 `patch` 里任何字符串字段，以及 `filename`（重命名）与 `rename_template`。
@@ -1158,12 +1191,13 @@ total = title_score + artist_score + album_score + duration_penalty
 | 作业队列 `POST /autotag/jobs`、`GET /jobs`、`GET /jobs/{id}`、SSE `/events`、取消 | ✅ |
 | `GET /records`（`missing` 标记不删数据） | ✅ |
 | `POST /records/reconcile`（文件被 `mv` 后按身份认领，D33） | ✅ |
+| `POST /fs/delete`（只删文件，删后清 record，D37） | ✅ |
 | `fs/list` 的 `record` 角标、`PUT /tags` 成功写记录 | ✅ |
 | `PUT /tags/batch`（同步 ≤100 文件 / 超阈值转作业） | ✅ |
 | `POST /tidy`（`dry_run` 默认 true、`skip`/`suffix`/`fail` 三种冲突策略） | ✅ |
 | `POST /lookup/fingerprint`（fpcalc + Acoustid，`fpcalc` 缺失时 503） | ✅ |
 
-至此 v1 契约 **§3.1–§3.20 全部实现**（共 20 个端点，含封面 CRUD 与记录认领）。
+至此 v1 契约 **§3.1–§3.21 全部实现**（共 21 个端点，含封面 CRUD、记录认领与删文件）。
 
 仍未验证：`.ape` / `.mpc` / `.dsf` / `.dff`（ffmpeg 无法生成素材）。其中 APEv2 行为已用 `.wv` 覆盖，DSF/DFF 的 ID3v2 写入需要真实文件补验。
 
@@ -1257,6 +1291,7 @@ total = title_score + artist_score + album_score + duration_penalty
 | **D30** | `/stream` 对 FLAC 跳过开头的非标准 ID3v2 块；前端可播性改用 `canPlayType` 探测 | 实测（`She.flac`，26.7 MB，`<ID3v2.3 …>fLaC`）：Chrome/Safari 能放，Firefox 直接 `NS_ERROR_DOM_MEDIA_METADATA_ERR`——它把 ID3 头当 MP3 探，随后放弃。Navidrome/Jellyfin 有同样的 issue（navidrome#1149、navidrome#5320、jellyfin-web#2577），官方建议就是重新封装/去掉 ID3 标签。这里不用 ffmpeg：音频字节没变，只是从 `fLaC` 开始送，零成本且可 `Range` seek；`strip_id3` 写入路径本来就有同样的判定。另外把前端写死的 `PLAYABLE_EXTS` 换成 `Audio().canPlayType()` 探测（navidrome `browserProfile` 的做法），免得浏览器升级后白名单过时。 |
 | **D31** | FLAC 每次写标签后**规整元数据块**：`PADDING` 收到最后、只留一块，长度调到让元数据区总长不变 | lofty 保存时的行为是「跳过旧 VORBIS_COMMENT/PICTURE，其它块（含 PADDING）保持原位，新 tag 块追加到末尾」，于是最常见的 `STREAMINFO, VC, PADDING` 会被写成 `STREAMINFO, PADDING, VC`。RFC 9639 §8.2 允许这种顺序（只有 STREAMINFO 必须在最前），所以不影响解码；但 §8.3 说 padding 的意义就是「预留空间让以后的元数据编辑原地覆盖」，而 lofty 从不复用（上游 issue #445），结果每改一次标签文件就变长一点。实测：`t.flac` 写两次 16,072 → 16,108 → 16,176 B，8 KiB padding 一直没动。现在写完统一重排并调 padding，同样的两次写入文件大小恒定 16,072 B；带 ID3 的 `She.flac` 写一次后文件 = 原件长度 − 9,131（只少了 ID3 前缀），音频字节 MD5 不变。实现上就是「读元数据区 → 去 PADDING 保留其余顺序 → 末尾补一块 PADDING」+ 临时文件 rename，和 `strip_id3` 一个套路；已经规整且长度刚好的文件会被逐字节比较拦下，不重写。 |
 | **D33** | `record` 存文件身份（`dev/ino/size/mtime_ns`），文件被 **`mv` 走**后自动/手动认领，不再只认路径 |路径做主键能保证改名时同步更新（D8），但应用**外**的 `mv` 应用无从得知 from→to。于是写标签成功后 `stat` 一次，把身份存进 `record`；列表里遇到「没有记录」的条目，按 `(dev,ino)`（同盘 mv）或 `(size,mtime_ns)`（跨盘 mv）去认领**旧路径已消失**的记录，命中就用 `rename_record` 改键，角标当场恢复。只认「旧路径消失」的记录，`cp -p` 出来的副本抢不走原件的记录；`dry_run` / 全库兜底走 `POST /records/reconcile`（§3.20）。升级前的库没有身份列，直接丢弃旧 `record`（约定「历史的都当未刮削」），不做数据迁移。 |
+| **D37** | 删除只删文件、不删目录、不做回收站；删成功后连 `record` 一起清 |坏文件（比如只有 ID3 标签、没有音频的「空壳」mp3）得能从界面里清掉，否则只能 ssh。但「递归删目录」一旦手滑就是灾难，且这个应用的主职是编辑标签，不是文件管理器：所以 `POST /fs/delete` 只接受文件，目录返回明确错误；路径仍受曲库边界约束。没有回收站是刻意的 —— 自建曲库通常本来就有备份/快照，做软删除反而要维护 trash 目录与清理策略；代价是前端必须二次确认并列出待删清单。删成功顺手 `DELETE FROM record`，避免记录变 `missing` 后再被 reconcile 认领回一个不存在的文件。 |
 | **D32** | **只写内嵌标签**：移除 `.lrc` 与 `cover-<album>.jpg` 旁挂文件的读写（`sidecar`/`lrc_file`/`cover_file`/`has_sidecar_lrc` 全删） |原来写一次标签要在同一目录里再落两个文件，随之而来的是一堆边界：`.lrc` 与内嵌歌词谁是权威、`cover-<album>.jpg` 已存在时不覆盖却仍在 `written` 里报成功、改名后旁挂文件成为孤儿、`fs/list` 每个文件多一次 `stat` 判 `.lrc` 是否存在。而这些文件对消费端（Navidrome/Jellyfin/手机）都不是必需品 —— 它们读的是内嵌标签。统一成「标签是唯一真相」后，`fs/list` 少一次 syscall/文件，写入路径少一条分支，改名也不会再留下半新半旧的旁挂文件。已存在的旧 `.lrc`/`cover-*` **不会被自动删除**（既不读也不写，留给用户自己清）。 |
 | **D35** | **无改动的写入是有效操作**：前端「预览/写入」不再被 `hasChanges` 拦住，空 `patch` 也能 `dry_run:false` 落盘 | 现实需求：「读得出但容器不干净」的文件（`<ID3v2.3>fLaC`、每改一次就变长的 PADDING）只能靠一次写入顺带修掉，而 `record` 的「已刮削」也只在**真正写入**时才置 `ok`。若按钮被「没有改动」禁用，用户就只能为了修容器去随便改一个字段。语义上没破例：`dry_run:true` 仍然只校验不落盘、不写 record，预览不会让文件变「已刮削」。 |
 | **D36** | 打分加入**时长罚分**（≤2s/0、≤5s/-1、≤15s/-2、其余/-3），`Query.duration_ms` 由读取到的音频时长填充 | 只有标题/歌手/专辑三档粗打分，抓不住「同名不同版本」：同一首 `She` 的候选里混着 91s 片段与 277s 伴奏，字段全对就 4 分，strict 直接采纳写错。时长是唯一可用的硬证据，且无需新增请求（`tags.audio.duration_ms` 已经有了）。做成**罚分**而不是加分，是为了让缺时长的源（acoustid/部分平台）不被系统性压分 —— 没有证据不等于错。

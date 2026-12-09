@@ -353,6 +353,19 @@ export interface Job {
   items?: Page<JobItem>
 }
 
+/* ---------- §3.21 POST /fs/delete ---------- */
+
+export interface DeleteItem {
+  path: string
+  ok: boolean
+  error: string | null
+}
+
+export interface DeleteResponse {
+  items: DeleteItem[]
+  dry_run: boolean
+}
+
 /* ---------- §3.20 POST /records/reconcile ---------- */
 
 export interface ReconcileResponse {

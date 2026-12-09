@@ -9,7 +9,7 @@ import BatchDialog from '@/components/BatchDialog.vue'
 import AutotagDialog from '@/components/AutotagDialog.vue'
 import TidyDialog from '@/components/TidyDialog.vue'
 import Modal from '@/components/Modal.vue'
-import { useDirList, useMeta } from '@/queries'
+import { useDeleteFiles, useDirList, useMeta } from '@/queries'
 import { ApiError } from '@/api/client'
 import type { FileEntry } from '@/api/types'
 import { breadcrumbs, formatBytes, normalizePath, parentPath } from '@/lib/format'
@@ -157,6 +157,37 @@ const batchOpen = ref(false)
 const autotagOpen = ref(false)
 const tidyOpen = ref(false)
 
+/* ---- 删除 ---- */
+const deleteOpen = ref(false)
+const del = useDeleteFiles()
+/** 只删文件：目录会被后端拒绝，这里先剔掉并提示 */
+const deleteTargets = computed(() =>
+  entries.value.filter((e) => e.kind === 'file' && selectedPaths.value.includes(e.path)).map((e) => e.path),
+)
+const deleteDirs = computed(() => selectedPaths.value.length - deleteTargets.value.length)
+
+async function confirmDelete() {
+  if (!deleteTargets.value.length) return
+  try {
+    const r = await del.mutateAsync(deleteTargets.value)
+    const ok = r.items.filter((i) => i.ok).length
+    const failed = r.items.filter((i) => !i.ok)
+    deleteOpen.value = false
+    if (selected.value && r.items.some((i) => i.ok && i.path === selected.value!.path)) {
+      selected.value = null
+    }
+    selectedPaths.value = []
+    toastError.value = failed.length > 0
+    toast.value = failed.length
+      ? `已删除 ${ok} 个，${failed.length} 个失败：${failed[0]?.error ?? ''}`
+      : `已删除 ${ok} 个文件`
+    setTimeout(() => (toast.value = null), 8000)
+  } catch (e) {
+    toastError.value = true
+    toast.value = `删除失败：${(e as Error).message}`
+  }
+}
+
 /** 没有多选时，批量操作以「当前目录」为对象 */
 const targets = computed(() =>
   selectedPaths.value.length ? selectedPaths.value : [path.value],
@@ -178,6 +209,7 @@ function afterBulk() {
 
 /** 重命名后文件可能落到别的目录：跳到它的父目录并清掉选中 */
 const toast = ref<string | null>(null)
+const toastError = ref(false)
 function onRenamed(newPath: string) {
   selected.value = null
   toast.value = `已重命名为 ${newPath}`
@@ -355,6 +387,7 @@ const filtered = computed(() => Boolean(stateFilter.value))
         <button class="btn btn-sm" @click="batchOpen = true">批量写标签</button>
         <button class="btn btn-sm" @click="autotagOpen = true">批量刮削</button>
         <button class="btn btn-sm" @click="tidyOpen = true">整理</button>
+        <button class="btn btn-sm btn-danger" @click="deleteOpen = true">删除</button>
         <button class="btn btn-sm btn-ghost ml-auto" @click="selectedPaths = []">清空选择</button>
       </div>
 
@@ -397,7 +430,9 @@ const filtered = computed(() => Boolean(stateFilter.value))
         </span>
         <span v-if="summary">合计 {{ formatBytes(summary.bytes) }}</span>
         <span v-if="isFetching" class="text-primary">加载中…</span>
-        <span v-if="toast" class="truncate text-ok">{{ toast }}</span>
+        <span v-if="toast" class="truncate" :class="toastError ? 'text-danger' : 'text-ok'">
+          {{ toast }}
+        </span>
         <span v-if="data" class="ml-auto font-mono text-ink-faint">{{ data.path }}</span>
       </div>
     </section>
@@ -454,6 +489,44 @@ const filtered = computed(() => Boolean(stateFilter.value))
         <div class="flex justify-end gap-2">
           <button class="btn btn-sm" @click="keepEditing">继续编辑</button>
           <button class="btn btn-sm btn-danger" @click="discardAndContinue">放弃改动并继续</button>
+        </div>
+      </template>
+    </Modal>
+
+    <Modal
+      v-model:open="deleteOpen"
+      title="删除文件"
+      description="从曲库里真正删除，不进回收站"
+    >
+      <div class="space-y-2 text-xs">
+        <p class="text-ink">
+          将删除 <span class="font-semibold text-danger">{{ deleteTargets.length }}</span> 个文件：
+        </p>
+        <ul
+          class="max-h-48 overflow-auto rounded-lg border border-line bg-surface p-2 font-mono text-2xs leading-relaxed text-ink-muted"
+        >
+          <li v-for="p in deleteTargets.slice(0, 100)" :key="p" class="truncate" :title="p">
+            {{ p }}
+          </li>
+          <li v-if="deleteTargets.length > 100" class="text-ink-faint">
+            …还有 {{ deleteTargets.length - 100 }} 个
+          </li>
+        </ul>
+        <p v-if="deleteDirs" class="text-warn">
+          选中的 {{ deleteDirs }} 个目录会被跳过（只支持删文件）。
+        </p>
+        <p class="text-danger">这一步不可撤销：直接 <code>rm</code>，没有回收站。</p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button class="btn btn-sm" @click="deleteOpen = false">取消</button>
+          <button
+            class="btn btn-sm btn-danger"
+            :disabled="del.isPending.value || deleteTargets.length === 0"
+            @click="confirmDelete"
+          >
+            {{ del.isPending.value ? '删除中…' : `删除 ${deleteTargets.length} 个文件` }}
+          </button>
         </div>
       </template>
     </Modal>

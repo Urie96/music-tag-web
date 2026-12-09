@@ -3,6 +3,7 @@ import type {
   AutotagJobRequest,
   BatchWriteRequest,
   BatchWriteSyncResult,
+  DeleteResponse,
   DirListing,
   FingerprintResponse,
   Job,
@@ -153,6 +154,10 @@ export const listRecords = (q: {
   page?: number
   page_size?: number
 }) => api.get<Page<RecordRow>>('/records', { ...q })
+
+/* §3.21：删文件（不进回收站，只删文件不删目录） */
+export const deleteFiles = (paths: string[], dryRun = false) =>
+  api.post<DeleteResponse>('/fs/delete', { paths, dry_run: dryRun })
 
 /* §3.20：把「文件被 mv 走」的记录认领回新路径（D33） */
 export const reconcileRecords = (body: {

@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 
 import {
   cancelJob,
+  deleteFiles,
   getJob,
   getMeta,
   getTags,
@@ -157,6 +158,19 @@ export function useRecords(
     queryKey: computed(() => ['records', toValue(query)] as const),
     queryFn: () => listRecords(toValue(query)),
     placeholderData: keepPreviousData,
+  })
+}
+
+/* ---------------- 删文件（§3.21） ---------------- */
+
+export function useDeleteFiles() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (paths: string[]) => deleteFiles(paths),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['fs'] })
+      void qc.invalidateQueries({ queryKey: ['records'] })
+    },
   })
 }
 

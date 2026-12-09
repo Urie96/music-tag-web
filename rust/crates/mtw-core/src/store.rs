@@ -159,6 +159,14 @@ impl Store {
         Ok(())
     }
 
+    /// 文件被删掉后清掉它的记录。
+    pub fn delete_record(&self, path: &str) -> Result<()> {
+        self.lock()?
+            .execute("DELETE FROM record WHERE path = ?1", params![path])
+            .map_err(io_err)?;
+        Ok(())
+    }
+
     /// 给一批路径查出「哪些已经有记录」（全库 reconcile 用）。
     pub fn record_paths(&self, paths: &[String]) -> Result<std::collections::HashSet<String>> {
         const CHUNK: usize = 500;

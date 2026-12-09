@@ -58,6 +58,14 @@ pub fn read(path: &Path) -> Result<Tags> {
     if !is_supported(path) {
         return Err(CoreError::UnsupportedFormat);
     }
+    // 只有标签、没有音频的「空壳文件」（下载/转存不完整）：lofty 只会说
+    // 「file contains an invalid frame」，对用户毫无意义，这里直接说清楚。
+    let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if matches!(id3_prefix_len(path), Some(block) if block >= file_len) {
+        return Err(CoreError::TagRead(
+            "文件里没有音频数据（只有一个 ID3 标签，通常是下载/转存不完整）".into(),
+        ));
+    }
     let (tagged, mut warnings) = probe_with_repair(path)?;
 
     let ft = tagged.file_type();
@@ -144,7 +152,14 @@ pub(crate) fn probe_with_repair(path: &Path) -> Result<(lofty::file::TaggedFile,
 /// `Probe` + `read`，失败时给出完整错误链（而不是只有最外层那句话）。
 fn read_tagged(path: &Path) -> std::result::Result<lofty::file::TaggedFile, String> {
     let probe = Probe::open(path).map_err(|e| crate::error::chain(&e))?;
-    probe.read().map_err(|e| crate::error::chain(&e))
+    probe.read().map_err(|e| {
+        let chain = crate::error::chain(&e);
+        if chain.contains("file contains an invalid frame") {
+            format!("{chain}（找不到有效的 MPEG 帧：文件可能下载不完整或并不是真的 MP3）")
+        } else {
+            chain
+        }
+    })
 }
 
 /// 从具体的 `Tag` 抽成 `TagSet`（`read()` 与 FLAC 的 ID3v2 迁移共用同一套取值规则）。

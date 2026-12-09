@@ -109,3 +109,27 @@ fn repaired_file_is_writable() {
     let tags = mtw_core::tags::read(&p).unwrap();
     assert_eq!(tags.tags.title.as_deref(), Some("修好之后写的标题"));
 }
+
+#[test]
+fn tag_only_file_reports_missing_audio() {
+    // 7 KB 的「空壳」：整个文件就是一个 ID3v2.3 标签，一个音频帧都没有
+    let dir = tempfile::tempdir().unwrap();
+    let src = std::fs::read(fixtures().join("t.mp3")).unwrap();
+    let size = (u32::from(src[6] & 0x7f) << 21)
+        | (u32::from(src[7] & 0x7f) << 14)
+        | (u32::from(src[8] & 0x7f) << 7)
+        | u32::from(src[9] & 0x7f);
+    let mut tag = src[..10 + size as usize].to_vec();
+    // 把标签头声明的大小改成「正好等于剩余文件长度」= 没有音频
+    let body = tag.len() - 10;
+    tag[6] = ((body >> 21) & 0x7f) as u8;
+    tag[7] = ((body >> 14) & 0x7f) as u8;
+    tag[8] = ((body >> 7) & 0x7f) as u8;
+    tag[9] = (body & 0x7f) as u8;
+    let p = dir.path().join("empty.mp3");
+    std::fs::write(&p, &tag).unwrap();
+
+    let err = mtw_core::tags::read(&p).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("没有音频数据"), "{err}");
+    assert!(!err.contains("failed to parse"), "别把 lofty 那句话说给用户：{err}");
+}
