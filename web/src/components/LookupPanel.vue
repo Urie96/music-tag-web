@@ -286,8 +286,8 @@ function runFingerprint() {
         @keydown.space.self.prevent="applyAll(c)"
       >
         <img
-          v-if="c.cover_thumb_url"
-          :src="c.cover_thumb_url"
+          v-if="c.cover_thumb_url || c.cover_url"
+          :src="c.cover_thumb_url || c.cover_url || undefined"
           alt=""
           class="h-12 w-12 shrink-0 rounded object-cover"
           loading="lazy"

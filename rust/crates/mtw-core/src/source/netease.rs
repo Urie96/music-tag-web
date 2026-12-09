@@ -55,6 +55,20 @@ fn is_risk_control(e: &CoreError) -> bool {
     }
 }
 
+/// 网易云封面转成 (原始 URL, 缩略图 URL)。
+/// * 统一升到 https：前端页面是 https，留 http 只能靠浏览器 mixed-content 自动升级，
+///   Firefox/`block_all_mixed_content` 下会直接空图。
+/// * 缩略图用官方的 `?param=320y320` 缩放，列表里别拉原图。
+fn cover_pair(url: &str) -> (String, String) {
+    let full = match url.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => url.to_string(),
+    };
+    let sep = if full.contains('?') { '&' } else { '?' };
+    let thumb = format!("{full}{sep}param=320y320");
+    (full, thumb)
+}
+
 fn headers(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     req.header(reqwest::header::REFERER, "https://music.163.com/")
         .header(reqwest::header::ORIGIN, "https://music.163.com")
@@ -131,10 +145,11 @@ async fn weapi_search(text: &str, limit: usize) -> Result<Vec<Candidate>> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            c.cover_url = al
-                .and_then(|a| a.get("picUrl"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            if let Some(pic) = al.and_then(|a| a.get("picUrl")).and_then(Value::as_str) {
+                let (cover, thumb) = cover_pair(pic);
+                c.cover_url = Some(cover);
+                c.cover_thumb_url = Some(thumb);
+            }
             c.duration_ms = s.get("dt").and_then(Value::as_u64);
             c.year = al
                 .and_then(|a| a.get("picUrl"))
@@ -266,10 +281,11 @@ async fn search_once(text: &str, limit: usize) -> Result<Vec<Candidate>> {
                 .filter(|ms| *ms > 0)
                 .and_then(year_from_ms);
             c.duration_ms = s.get("duration").and_then(Value::as_u64);
-            c.cover_url = album
-                .and_then(|a| a.get("picUrl"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            if let Some(pic) = album.and_then(|a| a.get("picUrl")).and_then(Value::as_str) {
+                let (cover, thumb) = cover_pair(pic);
+                c.cover_url = Some(cover);
+                c.cover_thumb_url = Some(thumb);
+            }
             c
         })
         .collect();
@@ -308,8 +324,10 @@ async fn fill_covers(items: &mut [Candidate]) {
             .and_then(|a| a.get("picUrl"))
             .and_then(Value::as_str);
         if let Some(pic) = pic {
+            let (cover, thumb) = cover_pair(pic);
             for c in items.iter_mut().filter(|c| c.source_id == id) {
-                c.cover_url = Some(pic.to_string());
+                c.cover_url = Some(cover.clone());
+                c.cover_thumb_url = Some(thumb.clone());
             }
         }
     }

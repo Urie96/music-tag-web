@@ -99,6 +99,20 @@ describe('LookupPanel', () => {
     expect(getLyric).not.toHaveBeenCalled()
   })
 
+  it('只有 cover_url 没有缩略图时也要显示封面', async () => {
+    const wrapper = mountPanel()
+    vi.mocked(lookup).mockResolvedValue({
+      results: [{ ...candidate, cover_thumb_url: null }],
+      sources: [],
+    } as never)
+    await wrapper.findAll('button').find((b) => b.text().includes('搜索候选'))!.trigger('click')
+    await flushPromises()
+
+    const img = wrapper.find('img')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('https://example.test/cover.jpg')
+  })
+
   it('该源没有歌词时点整行不会去拉歌词', async () => {
     const wrapper = mountPanel()
     vi.mocked(lookup).mockResolvedValue({
