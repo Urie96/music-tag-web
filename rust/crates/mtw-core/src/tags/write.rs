@@ -55,6 +55,12 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
     } else {
         None
     };
+    // FLAC 元数据区当前总长：写完后用它当目标长度，让 PADDING 吸收标签大小的变化（D31）
+    let flac_meta_len = if ft == FileType::Flac {
+        crate::tags::flac_meta::metadata_len(path)
+    } else {
+        None
+    };
     let mut patch = req.patch.clone();
     if stray_id3.is_some() {
         migrate_from_stray_id3(path, &before.tags, &mut patch, &mut report);
@@ -84,6 +90,13 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
 
     if let Some(skip) = stray_id3 {
         strip_id3_prefix(path, skip, req.dry_run, &mut report)?;
+    }
+
+    // FLAC：lofty 会把新 tag 块追加到已有块后面，于是 PADDING 常常落在 VORBIS_COMMENT
+    // 前面，它本该在最后、并且被下一次编辑复用。保存后把块顺序整回来，并把 padding 的
+    // 长度调到让元数据区总长不变（标签变大/变小都由它吸收，D31）。
+    if ft == FileType::Flac && !req.dry_run {
+        crate::tags::flac_meta::normalize(path, flac_meta_len)?;
     }
 
     // 重命名：在写标签之后、写 sidecar 之前

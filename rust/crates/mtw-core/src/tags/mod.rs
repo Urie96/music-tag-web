@@ -5,6 +5,7 @@
 //! * **APEv2**：写入必须用专用 `ApeTag`（通用层丢多值与封面），封面读取同样回落专用类型。
 
 pub mod cover;
+mod flac_meta;
 mod write;
 
 use std::path::Path;

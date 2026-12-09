@@ -344,6 +344,87 @@ fn flac_strips_stray_id3() {
     );
 }
 
+/// FLAC 写入后的元数据块收尾：PADDING 收到最后、只留一块，且元数据区总长不变（D31）。
+#[test]
+fn flac_metadata_blocks_are_normalized() {
+    let (_dir, file) = copy("t.flac");
+    let before = flac_meta(&file);
+    assert_eq!(before.types.last(), Some(&1), "fixture 应该是 PADDING 最后");
+
+    let req = WriteRequest {
+        patch: TagPatch {
+            title: FieldValue::Set("新标题".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    let once = flac_meta(&file);
+    assert_eq!(
+        once.types.iter().filter(|t| **t == 1).count(),
+        1,
+        "应只有一块 PADDING，实际 {:?}",
+        once.types
+    );
+    assert_eq!(once.types.last(), Some(&1), "PADDING 应在最后，实际 {:?}", once.types);
+    assert_eq!(once.total, before.total, "元数据区总长应保持不变");
+    assert!(once.padding > 0 && once.padding < before.padding, "差值应由 PADDING 吸收");
+
+    // 再写一次（标签更长）：文件不应再长大
+    let size_once = std::fs::metadata(&file).unwrap().len();
+    let req = WriteRequest {
+        patch: TagPatch {
+            album: FieldValue::Set("一个很长很长很长的专辑名字用来测试 padding 复用".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    let twice = flac_meta(&file);
+    assert_eq!(twice.total, before.total, "元数据区总长仍然不变");
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), size_once, "文件大小不应再变");
+    assert_eq!(twice.types.last(), Some(&1));
+}
+
+/// 读出 FLAC 的元数据块类型、元数据区总长（含 `fLaC`）、PADDING 长度。
+fn flac_meta(path: &Path) -> FlacMeta {
+    let bytes = std::fs::read(path).unwrap();
+    let start = if bytes.starts_with(b"ID3") {
+        let size = (usize::from(bytes[6] & 0x7f) << 21)
+            | (usize::from(bytes[7] & 0x7f) << 14)
+            | (usize::from(bytes[8] & 0x7f) << 7)
+            | usize::from(bytes[9] & 0x7f);
+        10 + size
+    } else {
+        0
+    };
+    assert_eq!(&bytes[start..start + 4], b"fLaC");
+    let mut pos = start + 4;
+    let mut meta = FlacMeta::default();
+    loop {
+        let h = &bytes[pos..pos + 4];
+        let ty = h[0] & 0x7f;
+        let len = (usize::from(h[1]) << 16) | (usize::from(h[2]) << 8) | usize::from(h[3]);
+        meta.types.push(ty);
+        if ty == 1 {
+            meta.padding = len as u64;
+        }
+        pos += 4 + len;
+        if h[0] & 0x80 != 0 {
+            break;
+        }
+    }
+    meta.total = (pos - start) as u64;
+    meta
+}
+
+#[derive(Default)]
+struct FlacMeta {
+    types: Vec<u8>,
+    total: u64,
+    padding: u64,
+}
+
 /// 去掉文件头的 ID3v2 标签，只剩音频数据。
 fn strip_id3(bytes: &[u8]) -> &[u8] {
     if !bytes.starts_with(b"ID3") {

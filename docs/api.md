@@ -1052,6 +1052,7 @@ total = title_score + artist_score + album_score
 5. **APEv2 必须走专用 `ApeTag`**：写多值/封面前提是直接操作 `ApeTag`；封面要手工组装 `"cover.jpg" + \0 + 图片字节` 写入 `Cover Art (Front)`，走通用 `Picture` 转换会丢失（见 D19）。APEv2 没有独立的 `TrackTotal` 键，用 `Track = "1/10"` 形式携带总数。
 6. **非标准歌词帧要迁移**：`TXXX:lyrics`（网易云等 tagger 写的，实际曲库里很常见）不在 lofty 的 `ItemKey` 映射表里，读取时要兜底识别，写 `lyrics` 时连同旧帧一起删掉 —— 否则清空歌词后回退读取会把它「复活」。
 7. **FLAC 开头不许留 ID3v2**：规范里 FLAC 只有 Vorbis comment（Xiph FAQ：FLAC tags 是唯一"必需且保证支持"的标签系统，参考解码器只是容错跳过 ID3）。实际曲库里存在 `<ID3v2.3 …>fLaC` 这种外部工具（网易云那套）写的文件，两套标签会互相矛盾（同一文件两个 album）。`strip_id3` 默认开：写入时先把 Vorbis 缺的字段从 ID3 块搬过来，保存后按 `10 + ID3Size (+footer)` 字节切片剥掉前缀（临时文件 + rename，不动音频数据）。**没写标签时也不妨碍试听**：`/stream` 直出时同样跳过这段前缀，否则 Firefox 放不了（§3.19、D30）。
+8. **FLAC 元数据块顺序统一规整**：写入（含封面）之后把 `PADDING` 收到最后、只留一块，长度调到让元数据区总长不变，并把 lofty 产生的 `STREAMINFO, PADDING, VC, PICTURE` 整回 `STREAMINFO, …, VC, PICTURE, PADDING`（D31）。不影响标签内容，只是文件大小不再随每次编辑增长。
 
 ### 7.5 实测记录（lofty 0.26.0，本机 ffmpeg 生成素材）
 
@@ -1194,6 +1195,7 @@ total = title_score + artist_score + album_score
 | **D27** | `TagPatch` 的清空信号：**缺省=不改，`null`/`""`/`[]`=清空**；纯空白串一并按清空处理 | 原文档把「缺省」和 `null` 写成同一个意思（都是不改），但这两个在 JSON 里是可区分的，后端实现也用 `null` 表示清空；且 `text()` 早期对 `""` 是先删 key 再写空串，读回来是 `Some("")` 而不是 `None`，等于「清空」清不干净。现统一为：只有缺省才是不改，`null` 和 `""`/`[]`/纯空白都删除该 tag。前端因此**必须省略未修改字段**，不能填 `null`——否则会静默清空用户标签。 |
 | **D29** | 试听走 `GET /stream` 直出原始字节 + `Range`，**不做转码** | 转码要引入 ffmpeg 子进程与"为每个请求省一份临时文件"的复杂度，而目的是**试听**而不是播放器产品：浏览器原生能解的（mp3/flac/m4a/ogg/opus/wav）足够覆盖常见场景；ape/wv/mpc/dsf/dff 转码后才可播，但那是"把无损再压一遍"的失真路径，用户真正的消费端是 Navidrome，不是浏览器。服务端只负责分片与头，判断可播性留给前端。 |
 | **D30** | `/stream` 对 FLAC 跳过开头的非标准 ID3v2 块；前端可播性改用 `canPlayType` 探测 | 实测（`She.flac`，26.7 MB，`<ID3v2.3 …>fLaC`）：Chrome/Safari 能放，Firefox 直接 `NS_ERROR_DOM_MEDIA_METADATA_ERR`——它把 ID3 头当 MP3 探，随后放弃。Navidrome/Jellyfin 有同样的 issue（navidrome#1149、navidrome#5320、jellyfin-web#2577），官方建议就是重新封装/去掉 ID3 标签。这里不用 ffmpeg：音频字节没变，只是从 `fLaC` 开始送，零成本且可 `Range` seek；`strip_id3` 写入路径本来就有同样的判定。另外把前端写死的 `PLAYABLE_EXTS` 换成 `Audio().canPlayType()` 探测（navidrome `browserProfile` 的做法），免得浏览器升级后白名单过时。 |
+| **D31** | FLAC 每次写标签后**规整元数据块**：`PADDING` 收到最后、只留一块，长度调到让元数据区总长不变 | lofty 保存时的行为是「跳过旧 VORBIS_COMMENT/PICTURE，其它块（含 PADDING）保持原位，新 tag 块追加到末尾」，于是最常见的 `STREAMINFO, VC, PADDING` 会被写成 `STREAMINFO, PADDING, VC`。RFC 9639 §8.2 允许这种顺序（只有 STREAMINFO 必须在最前），所以不影响解码；但 §8.3 说 padding 的意义就是「预留空间让以后的元数据编辑原地覆盖」，而 lofty 从不复用（上游 issue #445），结果每改一次标签文件就变长一点。实测：`t.flac` 写两次 16,072 → 16,108 → 16,176 B，8 KiB padding 一直没动。现在写完统一重排并调 padding，同样的两次写入文件大小恒定 16,072 B；带 ID3 的 `She.flac` 写一次后文件 = 原件长度 − 9,131（只少了 ID3 前缀），音频字节 MD5 不变。实现上就是「读元数据区 → 去 PADDING 保留其余顺序 → 末尾补一块 PADDING」+ 临时文件 rename，和 `strip_id3` 一个套路；已经规整且长度刚好的文件会被逐字节比较拦下，不重写。 |
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |
