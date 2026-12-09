@@ -283,8 +283,8 @@ const lyricStats = computed(() => {
           <div class="space-y-1.5 p-3 pt-0">
             <textarea
               v-model="draft.lyrics"
-              rows="8"
-              class="input w-full resize-y font-mono text-xs leading-relaxed"
+              rows="14"
+              class="textarea resize-y font-mono text-xs leading-relaxed"
               placeholder="[00:00.00] 歌词…（留空并保存 = 清空文件里的歌词）"
               spellcheck="false"
             />

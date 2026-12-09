@@ -223,8 +223,8 @@ const errorText = computed(() => {
           <textarea
             v-if="field.kind === 'lyrics'"
             v-model="values[field.key]"
-            rows="2"
-            class="input resize-y font-mono text-xs"
+            rows="4"
+            class="textarea resize-y font-mono text-xs"
             :disabled="modes[field.key] !== 'set'"
             placeholder="设为时的歌词文本"
             spellcheck="false"

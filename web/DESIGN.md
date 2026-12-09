@@ -49,6 +49,7 @@
 | `.btn-primary` | `bg-primary` + `text-on-primary` |
 | `.btn-danger` | 红字 + hover `bg-danger-soft`（不做整块红底） |
 | `.input` | h-9 / 14px，focus 时 `border-primary` + `ring-2` |
+| `.textarea` | 同上但**不固定高度**（高由 `rows` / 拖拽决定），多行输入一律用它 |
 | `.chip` | 12px 状态角标，只出现在状态/计数处 |
 | `.panel-title` | 13px semibold 栏标题 |
 
