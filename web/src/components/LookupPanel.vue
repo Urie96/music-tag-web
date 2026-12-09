@@ -134,6 +134,17 @@ function applyCandidate(candidate: Candidate) {
   emit('apply', candidate)
 }
 
+/**
+ * 点整行 = 三件事一起做：填字段 + 用封面 + 拉歌词（该源有歌词时）。
+ * 只要其中一项就用行内的单个按钮（填字段 / 用封面 / 拉歌词）。
+ */
+function applyAll(candidate: Candidate) {
+  appliedKey.value = `${candidate.source}:${candidate.source_id}`
+  emit('apply', candidate)
+  emit('useCover', candidate)
+  if (candidate.has_lyric) lyric.mutate(candidate)
+}
+
 function runSearch() {
   appliedKey.value = null
   notice.value = null
@@ -269,8 +280,10 @@ function runFingerprint() {
             ? 'border-ok/40 bg-ok-soft'
             : 'border-line bg-surface'
         "
-        title="点整行填入字段" role="button" tabindex="0"
-        @click="applyCandidate(c)"
+        title="点整行：填入字段 + 用封面 + 拉歌词（该源有歌词时）" role="button" tabindex="0"
+        @click="applyAll(c)"
+        @keydown.enter.self.prevent="applyAll(c)"
+        @keydown.space.self.prevent="applyAll(c)"
       >
         <img
           v-if="c.cover_thumb_url"

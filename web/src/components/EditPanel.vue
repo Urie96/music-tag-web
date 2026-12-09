@@ -139,10 +139,20 @@ function resetDraft() {
 
 const actionNotice = ref<string | null>(null)
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
+// 一次操作可能连发好几条（点候选行 = 填字段 + 封面 + 歌词，歌词还是异步回来的），
+// 短时间内的消息拼起来，否则后一条会把前一条盖掉，用户不知道到底做了什么。
+let mergedNotice = ''
+let mergedAt = 0
 function flash(text: string) {
-  actionNotice.value = text
+  const now = Date.now()
+  mergedNotice = mergedNotice && now - mergedAt < 2000 ? `${mergedNotice}；${text}` : text
+  mergedAt = now
+  actionNotice.value = mergedNotice
   clearTimeout(noticeTimer)
-  noticeTimer = setTimeout(() => (actionNotice.value = null), 5000)
+  noticeTimer = setTimeout(() => {
+    actionNotice.value = null
+    mergedNotice = ''
+  }, 5000)
 }
 
 const fieldLabel = (key: string) => TAG_FIELDS.find((f) => f.key === key)?.label ?? key
