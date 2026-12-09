@@ -114,14 +114,26 @@ const activeIndex = computed(() =>
 
 const lyricList = ref<HTMLDivElement | null>(null)
 
-/** 当前句滚到列表中间。手动算 scrollTop，避免 scrollIntoView 把整页也带走 */
+/**
+ * 当前句滚到列表中间。
+ *
+ * 用 `getBoundingClientRect()` 算相对位置，而不是 `offsetTop`：列表容器没有 `position`，
+ * `offsetTop` 是相对更上层的定位祖先算的（可能是整页），拿它当 `scrollTop` 会被 clamp 到底部，
+ * 高亮行反而跑到可视区外面。差值法不依赖 offsetParent，再显式 clamp 一次防越界。
+ */
 watch(activeIndex, async (idx) => {
   if (idx < 0) return
   await nextTick()
   const box = lyricList.value
   const row = box?.children[idx] as HTMLElement | undefined
   if (!box || !row) return
-  box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2 + row.clientHeight / 2)
+
+  const rowRect = row.getBoundingClientRect()
+  const boxRect = box.getBoundingClientRect()
+  const offsetInBox = rowRect.top - boxRect.top // 相对可视区顶部的偏移（已含当前滚动）
+  const centered = box.scrollTop + offsetInBox - (box.clientHeight - rowRect.height) / 2
+  const max = Math.max(0, box.scrollHeight - box.clientHeight)
+  box.scrollTop = Math.min(Math.max(0, centered), max)
 })
 
 /** 点一句 = 跳到那句（暂停中也开始放，方便对轴） */
