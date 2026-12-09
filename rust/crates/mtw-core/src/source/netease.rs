@@ -1,6 +1,14 @@
-//! 网易云音乐。实测（2026-08）：
-//! * 搜索 `/api/search/get/web`（不需要 weapi 加密；`/api/cloudsearch/pc` 会返回 -462 风控）
-//! * 该接口的 `album.picUrl` 为 null → 用 `/api/song/detail?ids=[...]` 批量补封面
+//! 网易云音乐。实测（2026-12，逐端点打 100+ 次对照）：
+//! * 搜索：`/weapi/cloudsearch/pc`（**客户端端点**，与 NeteaseCloudMusicApi 一致）。
+//!   旧的 `/weapi/cloudsearch/get/web` 已废，实测 0/6 成功（`50000005` 或 `-462`）——
+//!   web 端改走 `st.music.163.com/encrypt-pages` 的滑块验证了，重建时不要改回去。
+//! * `-462`（`verifyType:40`）是**按 IP 成波出现的风控**：一波里几乎全部请求都 -462，
+//!   波与波之间几乎全部成功，一波持续 1~5 分钟。实测以下变量都**不影响**它：
+//!   UA（缺失才必 462）、伪造设备 cookie、`_ntes_nuid`、NMTID（服务端下发或本地生成都一样）、
+//!   Cookie 罐、`eapi` vs `weapi`、明文 vs 加密端点；唯一真死的是 `cloudsearch/get/web`。
+//!   → 对策只能是一轻限速（`MIN_INTERVAL`，别把自己打进更长的波）+ 少量重试。
+//! * 明文 `/api/search/get/web` 保留为备路，`album.picUrl` 为 null → 用
+//!   `/api/song/detail?ids=[...]` 批量补封面
 //! * 歌词 `/api/song/lyric`
 
 use std::sync::Mutex;
@@ -13,10 +21,15 @@ use crate::error::{CoreError, Result};
 
 const BASE: &str = "https://music.163.com";
 
-/// 网易云明文接口在短时间高频请求后会返回「200 但 songs 为空」，
-/// 音源侧做 1.2s 最小间隔的自我限速（单用户场景足够，也避免撞风控）。
+/// weapi 的尝试次数。风控是一波一波的，重试只能抓住「波刚结束」那几秒的便宜；
+/// 频率上没收益，所以只加一次，不要堆成对平台的请求轰炸。
+const RISK_ATTEMPTS: usize = 2;
+
+/// 相邻两次网易云请求的最小间隔。
+/// 实测 `-462` 不看间隔本身，但请求一密集就更容易进入（也更晚退出）风控波，
+/// 所以留一个轻限速，主要是防自己把一波拉长。
 static LAST_CALL: Mutex<Option<Instant>> = Mutex::new(None);
-const MIN_INTERVAL: Duration = Duration::from_millis(1200);
+const MIN_INTERVAL: Duration = Duration::from_millis(600);
 
 async fn throttle() {
     let wait = {
@@ -34,22 +47,33 @@ async fn throttle() {
     }
 }
 
+/// 网易云风控码：`-462` 人机验证、`-460` 频率限制。
+fn is_risk_control(e: &CoreError) -> bool {
+    match e {
+        CoreError::SourceError(msg) => msg.contains("code=-462") || msg.contains("code=-460"),
+        _ => false,
+    }
+}
+
 fn headers(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     req.header(reqwest::header::REFERER, "https://music.163.com/")
         .header(reqwest::header::ORIGIN, "https://music.163.com")
 }
 
-/// weapi 加密搜索（与原 Django 实现一致，稳定性明显好于明文接口）
+/// weapi 加密搜索。走**客户端端点** `/weapi/cloudsearch/pc`（NeteaseCloudMusicApi 同款）；
+/// `/weapi/cloudsearch/get/web` 已被人机验证打死，重建时不要再改回去。
 async fn weapi_search(text: &str, limit: usize) -> Result<Vec<Candidate>> {
     let payload = serde_json::json!({
         "s": text,
         "type": "1",
         "limit": limit.clamp(1, 30).to_string(),
         "offset": "0",
+        "total": true,
         "csrf_token": "",
     });
     let (params, enc_sec_key) = weapi(&payload);
-    let resp = headers(HTTP.post(format!("{BASE}/weapi/cloudsearch/get/web")))
+    throttle().await;
+    let resp = headers(HTTP.post(format!("{BASE}/weapi/cloudsearch/pc")))
         .form(&[("params", params), ("encSecKey", enc_sec_key)])
         .send()
         .await
@@ -86,7 +110,11 @@ async fn weapi_search(text: &str, limit: usize) -> Result<Vec<Candidate>> {
         .map(|s| {
             let id = s.get("id").and_then(Value::as_i64).unwrap_or(0).to_string();
             let mut c = Candidate::new(Source::Netease, id);
-            c.title = s.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+            c.title = s
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             c.artist = s
                 .get("ar")
                 .and_then(Value::as_array)
@@ -118,26 +146,55 @@ async fn weapi_search(text: &str, limit: usize) -> Result<Vec<Candidate>> {
 }
 
 pub async fn search(query: &Query, limit: usize) -> Result<Vec<Candidate>> {
-    // 网易云这个明文接口有偶发「返回 200 但 songs 为空」的风控行为，
-    // 用「歌手+标题」→「仅标题」两次尝试提升命中率（实测仍会偶发全空，多源兜底才是根本）
-    // 1) 优先 weapi（与旧实现一致）
-    let weapi_err = match weapi_search(&query.text(), limit).await {
-        Ok(items) if !items.is_empty() => return Ok(items),
-        Ok(_) => None,
-        Err(e) => {
-            tracing::warn!("网易云 weapi 失败，回退明文接口: {e}");
-            Some(e)
+    let primary = query.text();
+    let title_only = (primary != query.title).then(|| query.title.clone());
+
+    // 1) weapi（客户端端点 `/weapi/cloudsearch/pc`，见文件头）
+    let mut weapi_err = None;
+    for attempt in 1..=RISK_ATTEMPTS {
+        match weapi_search(&primary, limit).await {
+            Ok(items) if !items.is_empty() => return Ok(items),
+            // 平台正常返回但真没这首歌：重试无意义
+            Ok(_) => break,
+            Err(e) => {
+                let risk = is_risk_control(&e);
+                tracing::warn!(
+                    "网易云 weapi 第 {attempt}/{RISK_ATTEMPTS} 次失败（风控={risk}）: {e}"
+                );
+                weapi_err = Some(e);
+                if !risk || attempt == RISK_ATTEMPTS {
+                    break;
+                }
+            }
         }
-    };
-    // 2) 回退明文接口；它也会偶发「200 但空」，再退回只搜标题
-    let mut items = search_once(&query.text(), limit).await?;
-    if items.is_empty() && query.text() != query.title {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        items = search_once(&query.title, limit).await?;
     }
-    // 3) 两条路都空且 weapi 报过错 → 把真实原因上报（不伪装成“无结果”）
+
+    // 2) 回退明文接口；先「歌手+标题」，再退回只搜标题（风控波里两条都失败，就把 weapi 的错上报）
+    let mut items = Vec::new();
+    let mut plain_err = None;
+    for (idx, text) in std::iter::once(&primary)
+        .chain(title_only.as_ref())
+        .enumerate()
+    {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        match search_once(text, limit).await {
+            Ok(found) if !found.is_empty() => {
+                items = found;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("网易云明文接口失败: {e}");
+                plain_err = Some(e);
+            }
+        }
+    }
+
+    // 3) 两条路都空 → 把真实原因上报（不伪装成“无结果”，D22）
     if items.is_empty() {
-        if let Some(e) = weapi_err {
+        if let Some(e) = weapi_err.or(plain_err) {
             return Err(e);
         }
     }
@@ -169,6 +226,15 @@ async fn search_once(text: &str, limit: usize) -> Result<Vec<Candidate>> {
             raw.chars().take(120).collect::<String>()
         ))
     })?;
+
+    // 明文接口风控时也走 `code:-462`，要当成错误上报才能触发重试（D22）
+    let code = body.get("code").and_then(Value::as_i64).unwrap_or(200);
+    if code != 200 {
+        return Err(CoreError::SourceError(format!(
+            "网易云返回 code={code}: {}",
+            raw.chars().take(120).collect::<String>()
+        )));
+    }
 
     let songs = body
         .get("result")
@@ -250,7 +316,11 @@ async fn fill_covers(items: &mut [Candidate]) {
 }
 
 pub async fn lyric(id: &str) -> Result<Lyric> {
-    let url = format!("{BASE}/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1", urlencode(id));
+    throttle().await;
+    let url = format!(
+        "{BASE}/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1",
+        urlencode(id)
+    );
     let resp = headers(HTTP.get(&url)).send().await.map_err(http_err)?;
     let status = resp.status();
     let raw = resp

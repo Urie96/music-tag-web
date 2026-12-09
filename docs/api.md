@@ -627,11 +627,11 @@ PUT /api/v1/tags/batch?async=auto     # 默认：len(paths) <= limits.sync_batch
 - `sources` 含 `"smart"`（或 `mode=smart`）时后端自行展开为全部可用源并打分排序。
 - `sources` 里出现不认识的 id（如 `"qmusic"`）不会报错，会出现在响应的 `unknown_sources` 里并跳过。
 
-#### 音源现状（2026-08 实测）
+#### 音源现状（2026-12 实测）
 
 | id | 搜索 | 歌词 | 实现要点 |
 |---|---|---|---|
-| `netease` | ✅ | ✅ | 优先 weapi 加密（`/weapi/cloudsearch/get/web` + AES-128-CBC/RSA），失败回退明文 `/api/search/get/web`；明文接口高频调用后会返回「200 但空」，已在音源侧做 1.2s 自我限速 |
+| `netease` | ✅ | ✅ | weapi 加密走**客户端端点** `/weapi/cloudsearch/pc`（AES-128-CBC/RSA；`/weapi/cloudsearch/get/web` 已废，实测 0/6 成功），失败回退明文 `/api/search/get/web`。`-462` 是**按 IP 成波出现**的风景（一波持续 1~5 分钟，波内几乎全失败、波间几乎全成功）；UA、伪造设备 cookie、`_ntes_nuid`、NMTID、Cookie 罐、`eapi` vs `weapi` 均**实测无影响**。对策只有轻限速（600ms）+ 一次重试 |
 | `migu` | ✅ | ✅ | `MIGUM2.0/v1.0/content/search_all.do`；歌词取结果里的 `lyricUrl` 直链（旧 `music.migu.cn/v3/api/...` 已 301 失效）；封面是 **webp**，写入前会转 jpeg（D21） |
 | `kugou` | ✅ | ✅ | `complexsearch` + `MD5(固定模板)` 签名（参数必须与签名串完全一致）；歌词 `lyrics.kugou.com` 只传 FileHash，服务端直接给 `fmt=lrc`（无需解 KRC） |
 | ~~`qmusic`~~ | ❌ | ❌ | **已下线**：`musicu.fcg` 无 `sign`/cookie 时返回空列表，旧实现同样失效 |
@@ -1201,7 +1201,7 @@ total = title_score + artist_score + album_score
 | **D23** | 作业队列**只在进程内**，不跨重启；启动时把 `queued`/`running` 作业标记为 `failed` | 自用单进程，为「跨重启续跑」引入持久化队列与幂等重放的成本远高于收益。但**必须**在启动时兜底改写状态，否则 UI 会永远显示"运行中"且 `GET /jobs/{id}/events` 没有事件源（实测确实会卡住）。 |
 | **D24** | `record` 以相对路径为主键；`missing` 在 `GET /records` 时**实时计算**，不删记录 | 与 D5 一致：GET 不得有副作用。文件改名/删除后记录保留，由 `missing=true` 提示，用户可自行清理。 |
 | **D21** | 写入封面前统一规整为 **jpeg/png**（webp/gif/bmp 一律转 jpeg，长边 > 2048 缩到 2048） | 咪咕的封面是 `.webp`（实测 800×800），直接嵌进 FLAC/ID3 很多播放器不认。用 `image` crate 解码后重编码为 jpeg q=92 再写入；已经是 jpeg/png 且不超限的**原样透传**，不做二次压缩。 |
-| **D22** | 音源失败原因**必须透传**给调用方 | 网易云风控会回 `code:-462`，明文接口则可能返回「200 但 songs 为空」。实现上 weapi 失败会回退明文，但两条路都空时要把 weapi 的原始错误（含 -462）作为 `sources[].ok=false` 的 `error` 上报，而不是报「搜到 0 首」——否则用户无法区分「风控」和「真没这首歌」。 |
+| **D22** | 音源失败原因**必须透传**给调用方 | 网易云风控会回 `code:-462`（`verifyType:40`，`encrypt-pages` 人机验证），明文接口则可能返回「200 但 songs 为空」。实现上 weapi 失败会回退明文，但两条路都空时要把 weapi 的原始错误（含 -462）作为 `sources[].ok=false` 的 `error` 上报，而不是报「搜到 0 首」——否则用户无法区分「风控」和「真没这首歌」。**2026-12 补充**：`-462` 不是逐请求抽签，也不是时间窗封禁，而是**按 IP 成波出现**（波内几乎全挂、波间几乎全过，持续 1~5 分钟）。所以不再做 1.2s 限速+不回头的调用，改为 600ms 限速 + weapi 重试 1 次 + 明文两条查询串各试 1 次；重试只是为了接上「波刚好结束」那几秒，不要堆成请求轰炸（密集请求会把波拉长）。 |
 | **D20** | 每字段一个 canonical 键，禁止双写（见 §7.4） | 实测早期版本同时写了 `LYRICS`+`UNSYNCEDLYRICS`、`DATE`+`YEAR`，导致播放器里出现两份歌词、两个年份。 |
 
 ---

@@ -118,7 +118,8 @@ const errorText = computed(() => {
 
 /** 平台原始报错太吵：给一句人读的原因，原文放 tooltip（D22 仍要求透传） */
 function friendlyError(source: string, raw: string): string {
-  if (raw.includes('code=-462')) return `${source} 触发风控（-462），通常十几分钟后恢复，先用别的源`
+  if (raw.includes('code=-462'))
+    return `${source} 触发风控（-462），已自动重试仍被拒；网易云按 IP 成波限流，过几分钟或换网络再试，先用别的源`
   if (raw.includes('code=-460')) return `${source} 触发风控（-460），稍后再试`
   if (raw.startsWith('音源请求失败')) return raw.replace('音源请求失败: ', '')
   return raw.length > 80 ? raw.slice(0, 80) + '…' : raw
