@@ -12,6 +12,8 @@ const props = defineProps<{
   path: string
   filename: string
   tags: Tags
+  /** 当前文件的音频时长（ms），参与后端打分（§5.2） */
+  durationMs?: number
 }>()
 
 const emit = defineEmits<{
@@ -73,6 +75,8 @@ const search = useMutation({
         title: title.value.trim(),
         artist: artist.value.trim() || undefined,
         album: album.value.trim() || undefined,
+        // 带上时长，后端才能把「同名不同版本」的候选压下去
+        duration_ms: props.durationMs || undefined,
       },
       sources: selectedSources.value,
       mode: mode.value,
@@ -100,6 +104,18 @@ const results = computed<Candidate[]>(() => {
 })
 
 const sourceStatus = computed(() => search.data.value?.sources ?? [])
+
+/** 候选时长和当前文件差 >15s 就是罚分最重那档（§5.2），在列表里标红并写出差值 */
+function durationOff(candidateMs: number): boolean {
+  const self = props.durationMs ?? 0
+  return self > 0 && Math.abs(candidateMs - self) > 15_000
+}
+
+function durationLabel(candidateMs: number): string {
+  if (!durationOff(candidateMs)) return formatDuration(candidateMs)
+  const diff = Math.abs(candidateMs - (props.durationMs ?? 0))
+  return `${formatDuration(candidateMs)}（差 ${formatDuration(diff)}）`
+}
 
 /** 展开原始错误文本的音源 id（默认收起：后端透传的是平台原始 JSON） */
 const expandedErrors = ref<string[]>([])
@@ -315,7 +331,9 @@ function runFingerprint() {
             {{ c.artist.join(' / ') || '未知艺术家' }}
             <span v-if="c.album"> · {{ c.album }}</span>
             <span v-if="c.year"> · {{ c.year }}</span>
-            <span v-if="c.duration_ms"> · {{ formatDuration(c.duration_ms) }}</span>
+            <span v-if="c.duration_ms" :class="durationOff(c.duration_ms) ? 'text-warn' : ''"
+              > · {{ durationLabel(c.duration_ms) }}</span
+            >
           </p>
           <div class="mt-1 flex items-center gap-1">
             <span class="chip bg-sunken text-ink-muted">{{ c.source }}</span>

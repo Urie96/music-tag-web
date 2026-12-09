@@ -389,6 +389,7 @@ const lyricStats = computed(() => {
           :path="path"
           :filename="info?.filename ?? ''"
           :tags="tags"
+          :duration-ms="info?.audio.duration_ms ?? undefined"
           @apply="onApplyCandidate"
           @use-cover="onUseCover"
           @use-lyric="onUseLyric"

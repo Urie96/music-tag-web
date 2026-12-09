@@ -235,14 +235,8 @@ pub async fn smart(
 ) -> (Vec<Candidate>, Vec<SourceReport>) {
     let (mut items, reports) = lookup(sources, query, limit).await;
     for c in items.iter_mut() {
-        c.score = Some(crate::score::total_score(
-            &query.title,
-            query.artist.as_deref(),
-            query.album.as_deref(),
-            &c.title,
-            &c.artist,
-            Some(c.album.as_str()),
-        ));
+        let total = crate::score::total_score(query, c);
+        c.score = Some(total);
     }
     items.retain(|c| c.score.unwrap_or(0) >= 1);
     items.sort_by(|a, b| b.score.cmp(&a.score));

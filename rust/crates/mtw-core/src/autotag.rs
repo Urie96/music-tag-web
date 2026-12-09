@@ -87,7 +87,8 @@ pub async fn run_file(abs: &Path, rel: &str, cfg: &AutotagConfig) -> Outcome {
         title,
         artist: tags.tags.artist.first().cloned(),
         album: tags.tags.album.clone(),
-        duration_ms: None,
+        // 时长是打分里唯一能区分「同名不同版本」的证据（§5.2），能拿到就给
+        duration_ms: (tags.audio.duration_ms > 0).then_some(tags.audio.duration_ms),
     };
 
     let mut source_error: Option<String> = None;
@@ -113,14 +114,7 @@ pub async fn run_file(abs: &Path, rel: &str, cfg: &AutotagConfig) -> Outcome {
 fn pick(items: &[Candidate], query: &Query, mode: MatchMode) -> Option<(Candidate, i32)> {
     for c in items {
         let title_score = score(&query.title, &c.title);
-        let total = crate::score::total_score(
-            &query.title,
-            query.artist.as_deref(),
-            query.album.as_deref(),
-            &c.title,
-            &c.artist,
-            Some(c.album.as_str()),
-        );
+        let total = crate::score::total_score(query, c);
         if accept(mode, title_score, total) {
             return Some((c.clone(), total));
         }

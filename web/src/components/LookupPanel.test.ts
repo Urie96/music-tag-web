@@ -50,7 +50,7 @@ const tags = {} as never
 
 function mountPanel() {
   return mount(LookupPanel, {
-    props: { path: '/inbox/01.flac', filename: '01.flac', tags },
+    props: { path: '/inbox/01.flac', filename: '01.flac', tags, durationMs: 223000 },
     global: {
       plugins: [
         [
@@ -71,6 +71,26 @@ async function search(wrapper: ReturnType<typeof mountPanel>) {
 
 describe('LookupPanel', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('搜索时把当前文件时长一起发给后端（用于打分）', async () => {
+    const wrapper = mountPanel()
+    await search(wrapper)
+
+    expect(vi.mocked(lookup).mock.calls[0]![0].query.duration_ms).toBe(223000)
+  })
+
+  it('时长差得离谱的候选会被标出来', async () => {
+    const wrapper = mountPanel()
+    vi.mocked(lookup).mockResolvedValue({
+      results: [{ ...candidate, duration_ms: 91000 }],
+      sources: [],
+    } as never)
+    await wrapper.findAll('button').find((b) => b.text().includes('搜索候选'))!.trigger('click')
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('差 2:12')
+  })
 
   it('点整行会把字段、封面、歌词一起应用', async () => {
     const wrapper = mountPanel()

@@ -1,5 +1,7 @@
 //! 匹配与打分（docs/api.md §5）。繁简归一通过 `zhconv` 完成。
 
+use crate::source::{Candidate, Query};
+
 /// 归一化：小写、去空白、转简体。
 fn normalize(s: &str) -> String {
     let lower = s.to_lowercase();
@@ -35,6 +37,26 @@ pub fn score_multi(query: &str, candidates: &[String]) -> i32 {
     scores.iter().take(2).sum()
 }
 
+/// 时长罚分（§5.2）。
+///
+/// 平台给的时长通常只精确到秒，再加上前奏/静音尾巴的剪辑差，几秒内的差异是噪声；
+/// 差得越多越可能是「同名不同曲」（实测同标题候选里混着 91s 的片段和 230s 的完整版）。
+/// 任一侧没有时长就不扣分 —— 没有证据不等于错。
+pub fn duration_penalty(query_ms: Option<u64>, cand_ms: Option<u64>) -> i32 {
+    let (Some(q), Some(c)) = (query_ms, cand_ms) else {
+        return 0;
+    };
+    if q == 0 || c == 0 {
+        return 0;
+    }
+    match q.abs_diff(c) / 1000 {
+        0..=2 => 0,
+        3..=5 => -1,
+        6..=15 => -2,
+        _ => -3,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchMode {
     /// 严格：总分 >= 3 且标题必须完全匹配
@@ -43,23 +65,22 @@ pub enum MatchMode {
     Loose,
 }
 
-/// 候选总分（§5.2）。
-pub fn total_score(
-    q_title: &str,
-    q_artist: Option<&str>,
-    q_album: Option<&str>,
-    c_title: &str,
-    c_artists: &[String],
-    c_album: Option<&str>,
-) -> i32 {
-    let mut title = score(q_title, c_title);
+/// 候选总分（§5.2）= 标题 + 歌手 + 专辑 + 时长罚分。
+pub fn total_score(query: &Query, cand: &Candidate) -> i32 {
+    let q_title = query.title.as_str();
+    let q_artist = query.artist.as_deref();
+    let mut title = score(q_title, &cand.title);
     let artist = match q_artist.filter(|s| !s.trim().is_empty()) {
-        Some(a) => score_multi(a, c_artists),
-        None => score_multi(q_title, c_artists),
+        Some(a) => score_multi(a, &cand.artist),
+        None => score_multi(q_title, &cand.artist),
     };
     let album = score(
-        q_album.filter(|s| !s.trim().is_empty()).unwrap_or(q_title),
-        c_album.unwrap_or(""),
+        query
+            .album
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(q_title),
+        &cand.album,
     );
 
     let mut artist_score = artist;
@@ -68,13 +89,10 @@ pub fn total_score(
         artist_score = -2;
     }
     // 没有歌手字段时，标题里可能混着歌手名
-    if q_artist.map(|a| a.trim().is_empty()).unwrap_or(true)
-        && artist_score >= 1
-        && title >= 1
-    {
+    if q_artist.map(|a| a.trim().is_empty()).unwrap_or(true) && artist_score >= 1 && title >= 1 {
         title = 2;
     }
-    title + artist_score + album
+    title + artist_score + album + duration_penalty(query.duration_ms, cand.duration_ms)
 }
 
 /// 判定是否采纳（§5.3）。
@@ -110,14 +128,7 @@ mod tests {
 
     #[test]
     fn artist_penalty() {
-        let t = total_score(
-            "稻香",
-            Some("周杰伦"),
-            Some("魔杰座"),
-            "稻香",
-            &["五月天".to_string()],
-            Some("魔杰座"),
-        );
+        let t = total_score(&q("稻香", Some("周杰伦"), Some("魔杰座"), None), &c("稻香", &["五月天"], "魔杰座", None));
         assert!(t < 3, "歌手不匹配应被惩罚，实际 {t}");
     }
 
@@ -126,5 +137,47 @@ mod tests {
         assert!(!accept(MatchMode::Strict, 1, 5));
         assert!(accept(MatchMode::Strict, 2, 3));
         assert!(accept(MatchMode::Loose, 2, 0));
+    }
+
+    #[test]
+    fn duration_penalty_ladder() {
+        // 2s 内是取整噪声，不扣分
+        assert_eq!(duration_penalty(Some(229_000), Some(230_266)), 0);
+        assert_eq!(duration_penalty(Some(229_000), Some(232_000)), -1);
+        assert_eq!(duration_penalty(Some(229_000), Some(240_000)), -2);
+        assert_eq!(duration_penalty(Some(229_000), Some(245_000)), -3);
+        // 任一侧缺时长/为 0 → 不扣分
+        assert_eq!(duration_penalty(None, Some(230_000)), 0);
+        assert_eq!(duration_penalty(Some(0), Some(230_000)), 0);
+    }
+
+    /// 同名同歌手不同版本：时长能拉开分差，且长得离谱的被 strict 拦掉
+    #[test]
+    fn duration_separates_versions() {
+        let query = q("She", Some("Groove Coverage"), None, Some(229_000));
+        let full = c("She", &["Groove Coverage"], "", Some(230_000));
+        let clip = c("She", &["Groove Coverage"], "", Some(91_000));
+
+        assert_eq!(total_score(&query, &full), 4);
+        assert_eq!(total_score(&query, &clip), 1);
+        assert!(!accept(MatchMode::Strict, 2, total_score(&query, &clip)));
+    }
+
+    fn q(title: &str, artist: Option<&str>, album: Option<&str>, duration_ms: Option<u64>) -> Query {
+        Query {
+            title: title.to_string(),
+            artist: artist.map(str::to_string),
+            album: album.map(str::to_string),
+            duration_ms,
+        }
+    }
+
+    fn c(title: &str, artists: &[&str], album: &str, duration_ms: Option<u64>) -> Candidate {
+        let mut cand = Candidate::new(crate::source::Source::Netease, "1");
+        cand.title = title.to_string();
+        cand.artist = artists.iter().map(|s| s.to_string()).collect();
+        cand.album = album.to_string();
+        cand.duration_ms = duration_ms;
+        cand
     }
 }

@@ -990,11 +990,19 @@ artist_score = 多值候选时：取 cand.artist 中**最好的两个**分别算
                单值时：score(query.artist, cand.artist)
 album_score  = score(query.album, cand.album)
 
+duration_penalty = |query.duration_ms − cand.duration_ms| 分档：
+                     ≤ 2s → 0，≤ 5s → -1，≤ 15s → -2，其余 → -3
+                     （任一侧缺时长或为 0 → 0，不扣分）
+
 若 query.artist 存在且 artist_score == 0 → artist_score = -2     // 歌名对但歌手不对，强惩罚
 若 query.artist 为空 且 artist_score >= 1 且 title_score >= 1 → title_score = 2  // 歌手名混在标题里
 
-total = title_score + artist_score + album_score
+total = title_score + artist_score + album_score + duration_penalty
 ```
+
+`duration_ms` 是唯一能区分「同名不同版本」的证据：平台只精确到秒，所以 2s 内算取整噪声；
+实测同一首 `She` 的候选里混着 91s 的片段和 277s 的伴奏，标题/歌手/专辑全对也拿 4 分，
+旧逻辑下 strict 会直接采纳。加时长后这两条被压到 1 分，strict 拒绝。
 
 `query` 字段缺失时，对应项按 `title` 兜底（与旧行为一致，避免因缺专辑名而全盘归零）。
 
@@ -1002,7 +1010,7 @@ total = title_score + artist_score + album_score
 
 | 用途 | 条件 |
 |---|---|
-| `mode=strict`（批量刮削默认） | `total >= 3` 且 `title_score >= 2` |
+| `mode=strict`（批量刮削默认） | `total >= 3` 且 `title_score >= 2`（时长差 >15s 扣 3 分，几乎必然被拒） |
 | `mode=loose` | `title_score == 2`（只要标题完全一致） |
 | `mode=smart`（候选排序） | 保留 `total >= 1`，按 `total` 降序，取前 15 |
 
@@ -1251,6 +1259,7 @@ total = title_score + artist_score + album_score
 | **D33** | `record` 存文件身份（`dev/ino/size/mtime_ns`），文件被 **`mv` 走**后自动/手动认领，不再只认路径 |路径做主键能保证改名时同步更新（D8），但应用**外**的 `mv` 应用无从得知 from→to。于是写标签成功后 `stat` 一次，把身份存进 `record`；列表里遇到「没有记录」的条目，按 `(dev,ino)`（同盘 mv）或 `(size,mtime_ns)`（跨盘 mv）去认领**旧路径已消失**的记录，命中就用 `rename_record` 改键，角标当场恢复。只认「旧路径消失」的记录，`cp -p` 出来的副本抢不走原件的记录；`dry_run` / 全库兜底走 `POST /records/reconcile`（§3.20）。升级前的库没有身份列，直接丢弃旧 `record`（约定「历史的都当未刮削」），不做数据迁移。 |
 | **D32** | **只写内嵌标签**：移除 `.lrc` 与 `cover-<album>.jpg` 旁挂文件的读写（`sidecar`/`lrc_file`/`cover_file`/`has_sidecar_lrc` 全删） |原来写一次标签要在同一目录里再落两个文件，随之而来的是一堆边界：`.lrc` 与内嵌歌词谁是权威、`cover-<album>.jpg` 已存在时不覆盖却仍在 `written` 里报成功、改名后旁挂文件成为孤儿、`fs/list` 每个文件多一次 `stat` 判 `.lrc` 是否存在。而这些文件对消费端（Navidrome/Jellyfin/手机）都不是必需品 —— 它们读的是内嵌标签。统一成「标签是唯一真相」后，`fs/list` 少一次 syscall/文件，写入路径少一条分支，改名也不会再留下半新半旧的旁挂文件。已存在的旧 `.lrc`/`cover-*` **不会被自动删除**（既不读也不写，留给用户自己清）。 |
 | **D35** | **无改动的写入是有效操作**：前端「预览/写入」不再被 `hasChanges` 拦住，空 `patch` 也能 `dry_run:false` 落盘 | 现实需求：「读得出但容器不干净」的文件（`<ID3v2.3>fLaC`、每改一次就变长的 PADDING）只能靠一次写入顺带修掉，而 `record` 的「已刮削」也只在**真正写入**时才置 `ok`。若按钮被「没有改动」禁用，用户就只能为了修容器去随便改一个字段。语义上没破例：`dry_run:true` 仍然只校验不落盘、不写 record，预览不会让文件变「已刮削」。 |
+| **D36** | 打分加入**时长罚分**（≤2s/0、≤5s/-1、≤15s/-2、其余/-3），`Query.duration_ms` 由读取到的音频时长填充 | 只有标题/歌手/专辑三档粗打分，抓不住「同名不同版本」：同一首 `She` 的候选里混着 91s 片段与 277s 伴奏，字段全对就 4 分，strict 直接采纳写错。时长是唯一可用的硬证据，且无需新增请求（`tags.audio.duration_ms` 已经有了）。做成**罚分**而不是加分，是为了让缺时长的源（acoustid/部分平台）不被系统性压分 —— 没有证据不等于错。
 | **D13** | 不启用 gzip，不做 CORS | 前置代理同源转发；JSON 响应很小，封面走图片缓存 |
 | **D14** | 数字字段接受 `"3/12"` 并拆成 number+total | 兼容 ID3 常见写法，同时保持 API 类型干净 |
 | **D15** | `language_detected` 显式标注 | 旧实现把推断值写进 `language` 字段，用户无法区分是文件真实值还是推断值 |
