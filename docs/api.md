@@ -473,7 +473,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 | `patch` | `{}` | 三态语义 |
 | `cover` | `{"kind":"keep"}` | §2.4 |
 | `rename` | `false` | 是否按 `patch.filename`/模板重命名（见 §4） |
-| `dry_run` | `false` | 只校验+返回将要发生的变更，不落盘 |
+| `dry_run` | `false` | 只校验+返回将要发生的变更，**不落盘、也不写 record**（预览不该让文件变成「已刮削」，模板改名也不搬记录） |
 | `strip_id3` | `true` | FLAC 开头的非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过来，然后剥掉整块（§7.4 规则 7） |
 
 响应 200：

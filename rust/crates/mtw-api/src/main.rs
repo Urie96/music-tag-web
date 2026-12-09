@@ -272,19 +272,23 @@ async fn put_tags(
                 .renamed_to
                 .clone()
                 .map(|p| st.lib.relative(PathBuf::from(p).as_path()));
-            let record_path = renamed.clone().unwrap_or_else(|| report.path.clone());
-            // 先把旧行搬到新路径（否则 rename 会用旧内容覆盖刚写的状态），再写本次结果
-            if record_path != report.path {
-                let _ = st.store.rename_record(&report.path, &record_path);
+            // 预览（dry_run）什么都没落盘，记录也不能动：否则点一下「预览」就变成
+            // 已刮削，甚至把记录搬到「将会改成」的那个还不存在的路径上。
+            if !req.dry_run {
+                let record_path = renamed.clone().unwrap_or_else(|| report.path.clone());
+                // 先把旧行搬到新路径（否则 rename 会用旧内容覆盖刚写的状态），再写本次结果
+                if record_path != report.path {
+                    let _ = st.store.rename_record(&report.path, &record_path);
+                }
+                let final_abs = renamed.as_deref().map(Path::new).unwrap_or(abs.as_path());
+                let _ = st.store.upsert_record(
+                    &record_path,
+                    "ok",
+                    None,
+                    None,
+                    FileIdentity::stat(final_abs),
+                );
             }
-            let final_abs = renamed.as_deref().map(Path::new).unwrap_or(abs.as_path());
-            let _ = st.store.upsert_record(
-                &record_path,
-                "ok",
-                None,
-                None,
-                FileIdentity::stat(final_abs),
-            );
             report.renamed_to = renamed;
             Json::<WriteReport>(report).into_response()
         }
