@@ -9,5 +9,4 @@ data/
 *.db-wal
 *.db-shm
 
-# 本机全局 ignore 里的 `tags`（ctags 产物）会误伤这个源码目录
-!rust/crates/mtw-core/src/tags/
+.agents
