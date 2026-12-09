@@ -4,9 +4,9 @@ import type { RecordBadge } from '@/api/types'
 defineProps<{ record: RecordBadge | null }>()
 
 const style: Record<string, string> = {
-  ok: 'bg-emerald-500/10 text-emerald-400',
-  failed: 'bg-rose-500/10 text-rose-400',
-  skipped: 'bg-amber-500/10 text-amber-400',
+  ok: 'bg-ok-soft text-ok',
+  failed: 'bg-danger-soft text-danger',
+  skipped: 'bg-warn-soft text-warn',
 }
 
 const label: Record<string, string> = {

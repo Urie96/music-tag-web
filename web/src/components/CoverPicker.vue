@@ -34,11 +34,11 @@ const previewSrc = computed(() => {
 const badge = computed(() => {
   switch (coverRef.value.kind) {
     case 'remove':
-      return { text: '保存后删除封面', cls: 'bg-rose-500/10 text-rose-400' }
+      return { text: '保存后删除封面', cls: 'bg-danger-soft text-danger' }
     case 'upload':
-      return { text: '保存后写入新图', cls: 'bg-sky-500/10 text-sky-400' }
+      return { text: '保存后写入新图', cls: 'bg-primary-soft text-primary' }
     case 'url':
-      return { text: '保存后下载该 URL', cls: 'bg-sky-500/10 text-sky-400' }
+      return { text: '保存后下载该 URL', cls: 'bg-primary-soft text-primary' }
     default:
       return null
   }
@@ -86,7 +86,7 @@ function reset() {
 <template>
   <div class="flex gap-3">
     <div
-      class="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-zinc-800 bg-zinc-900"
+      class="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-line bg-surface"
     >
       <img
         v-if="previewSrc"
@@ -95,27 +95,27 @@ function reset() {
         class="h-full w-full object-cover"
         referrerpolicy="no-referrer"
       />
-      <span v-else class="text-[11px] text-zinc-600">无封面</span>
+      <span v-else class="text-xs text-ink-faint">无封面</span>
     </div>
 
     <div class="flex min-w-0 flex-col gap-1.5">
       <div class="flex flex-wrap items-center gap-1.5">
-        <button class="btn h-7" :disabled="uploading" @click="fileInput?.click()">
+        <button class="btn btn-sm" :disabled="uploading" @click="fileInput?.click()">
           {{ uploading ? '上传中…' : '上传图片' }}
         </button>
-        <button class="btn h-7" @click="markRemove">删除封面</button>
-        <button v-if="coverRef.kind !== 'keep'" class="btn h-7" @click="reset">还原</button>
+        <button class="btn btn-sm" @click="markRemove">删除封面</button>
+        <button v-if="coverRef.kind !== 'keep'" class="btn btn-sm" @click="reset">还原</button>
         <input ref="fileInput" type="file" accept="image/*" class="hidden" @change="onFile" />
       </div>
 
-      <p v-if="current" class="text-[11px] text-zinc-500">
+      <p v-if="current" class="text-xs text-ink-muted">
         {{ current.format }} {{ current.width }}×{{ current.height }} ·
         {{ formatBytes(current.bytes) }}
       </p>
-      <p v-else class="text-[11px] text-zinc-600">文件里没有内嵌封面</p>
+      <p v-else class="text-xs text-ink-faint">文件里没有内嵌封面</p>
 
       <span v-if="badge" class="chip w-fit" :class="badge.cls">{{ badge.text }}</span>
-      <p v-if="error" class="text-[11px] text-rose-400">{{ error }}</p>
+      <p v-if="error" class="text-xs text-danger">{{ error }}</p>
     </div>
   </div>
 </template>

@@ -151,24 +151,24 @@ function runFingerprint() {
 <template>
   <section class="space-y-2">
     <div class="flex items-center justify-between">
-      <h3 class="text-[11px] font-medium tracking-wide text-zinc-400">在线刮削</h3>
-      <button class="text-[11px] text-zinc-500 hover:text-zinc-300" @click="resetQuery">
+      <h3 class="text-2xs font-medium tracking-wide text-ink-muted">在线刮削</h3>
+      <button class="text-2xs text-ink-muted hover:text-ink" @click="resetQuery">
         用文件名重填
       </button>
     </div>
 
     <div class="space-y-1.5">
-      <input v-model="title" class="input h-8 text-[13px]" placeholder="标题" spellcheck="false" />
+      <input v-model="title" class="input text-sm" placeholder="标题" spellcheck="false" />
       <div class="flex gap-1.5">
         <input
           v-model="artist"
-          class="input h-8 text-[13px]"
+          class="input text-sm"
           placeholder="艺术家（可选）"
           spellcheck="false"
         />
         <input
           v-model="album"
-          class="input h-8 text-[13px]"
+          class="input text-sm"
           placeholder="专辑（可选）"
           spellcheck="false"
         />
@@ -182,14 +182,14 @@ function runFingerprint() {
         class="chip border"
         :class="
           selectedSources.includes(s.id)
-            ? 'border-sky-700 bg-sky-500/10 text-sky-300'
-            : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300'
+            ? 'border-primary bg-primary-soft text-primary'
+            : 'border-line bg-surface text-ink-muted hover:text-ink'
         "
         @click="toggleSource(s.id)"
       >
         {{ s.name }}
       </button>
-      <select v-model="mode" class="btn ml-auto h-6 py-0 text-[11px]">
+      <select v-model="mode" class="btn btn-sm ml-auto py-0 text-2xs">
         <option value="smart">智能排序</option>
         <option value="single">按源顺序</option>
       </select>
@@ -197,7 +197,7 @@ function runFingerprint() {
 
     <div class="flex gap-1.5">
       <button
-        class="btn btn-primary h-7 flex-1 justify-center"
+        class="btn btn-primary btn-sm flex-1 justify-center"
         :disabled="busy || !title.trim() || selectedSources.length === 0"
         @click="runSearch"
       >
@@ -205,7 +205,7 @@ function runFingerprint() {
       </button>
       <button
         v-if="fingerprintAvailable"
-        class="btn h-7"
+        class="btn btn-sm"
         title="用音频指纹识别（需要 fpcalc，约 1 秒）"
         :disabled="busy"
         @click="runFingerprint"
@@ -214,8 +214,8 @@ function runFingerprint() {
       </button>
     </div>
 
-    <p v-if="errorText" class="text-[11px] text-rose-400">{{ errorText }}</p>
-    <p v-if="notice" class="text-[11px] text-amber-400">{{ notice }}</p>
+    <p v-if="errorText" class="text-2xs text-danger">{{ errorText }}</p>
+    <p v-if="notice" class="text-2xs text-warn">{{ notice }}</p>
 
     <!-- 单源失败要显式展示，不能伪装成「没搜到」（§3.9 / D7）。
          平台原始报错可能几百字节，结论一行 + 按需展开全文 -->
@@ -223,16 +223,21 @@ function runFingerprint() {
       <li
         v-for="s in sourceStatus.filter((x) => !x.ok)"
         :key="s.id"
-        class="rounded border border-amber-900/40 bg-amber-950/20 px-1.5 py-1"
+        class="rounded border border-warn/30 bg-warn-soft px-1.5 py-1"
       >
         <div class="flex items-center gap-1.5">
-          <span class="shrink-0 text-[11px] text-amber-500/90">⚠ {{ s.id }}</span>
-          <span class="min-w-0 flex-1 truncate text-[11px] text-amber-300/90">
+          <span class="flex shrink-0 items-center gap-1 text-xs text-warn">
+            <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 9v4M12 17h.01M10.3 3.9L2.4 18a1.6 1.6 0 001.4 2.4h16.4A1.6 1.6 0 0021.6 18L13.7 3.9a1.6 1.6 0 00-2.8 0z" />
+            </svg>
+            {{ s.id }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-2xs text-warn">
             {{ friendlyError(s.id, s.error ?? '不可用').replace(`${s.id} `, '') }}
           </span>
           <button
             v-if="s.error"
-            class="shrink-0 text-[11px] text-zinc-500 hover:text-zinc-300"
+            class="shrink-0 text-2xs text-ink-muted hover:text-ink"
             @click.stop="toggleError(s.id)"
           >
             {{ expandedErrors.includes(s.id) ? '收起' : '详情' }}
@@ -240,7 +245,7 @@ function runFingerprint() {
         </div>
         <pre
           v-if="s.error && expandedErrors.includes(s.id)"
-          class="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950/60 p-1 font-mono text-[10px] leading-relaxed text-zinc-500"
+          class="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-sunken p-1 font-mono text-2xs leading-relaxed text-ink-muted"
           >{{ s.error }}</pre
         >
       </li>
@@ -248,7 +253,7 @@ function runFingerprint() {
 
     <p
       v-if="(search.isSuccess.value || print.isSuccess.value) && results.length === 0"
-      class="text-[11px] text-zinc-600"
+      class="text-2xs text-ink-faint"
     >
       没有候选。指纹识别对合成音频/冷门歌常常为空，这是音源本身的限制。
     </p>
@@ -257,13 +262,13 @@ function runFingerprint() {
       <li
         v-for="c in results"
         :key="`${c.source}:${c.source_id}`"
-        class="flex cursor-pointer gap-2 rounded-md border p-1.5 transition-colors hover:border-sky-700 hover:bg-sky-500/5"
+        class="flex cursor-pointer gap-2 rounded-md border p-1.5 transition-colors hover:border-primary hover:bg-primary-soft"
         :class="
           appliedKey === `${c.source}:${c.source_id}`
-            ? 'border-emerald-700 bg-emerald-500/5'
-            : 'border-zinc-800 bg-zinc-900/50'
+            ? 'border-ok/40 bg-ok-soft'
+            : 'border-line bg-surface'
         "
-        title="点整行填入字段"
+        title="点整行填入字段" role="button" tabindex="0"
         @click="applyCandidate(c)"
       >
         <img
@@ -274,41 +279,41 @@ function runFingerprint() {
           loading="lazy"
           referrerpolicy="no-referrer"
         />
-        <div v-else class="h-12 w-12 shrink-0 rounded bg-zinc-800" />
+        <div v-else class="h-12 w-12 shrink-0 rounded bg-sunken" />
 
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1">
-            <span class="truncate text-[13px] text-zinc-200">{{ c.title }}</span>
+            <span class="truncate text-sm text-ink">{{ c.title }}</span>
             <span
               v-if="typeof c.score === 'number'"
               class="chip shrink-0"
               :class="
                 c.score >= 5
-                  ? 'bg-emerald-500/10 text-emerald-400'
+                  ? 'bg-ok-soft text-ok'
                   : c.score >= 3
-                    ? 'bg-sky-500/10 text-sky-400'
-                    : 'bg-zinc-800 text-zinc-500'
+                    ? 'bg-primary-soft text-primary'
+                    : 'bg-sunken text-ink-muted'
               "
               >{{ c.score }}</span
             >
           </div>
-          <p class="truncate text-[11px] text-zinc-500">
+          <p class="truncate text-2xs text-ink-muted">
             {{ c.artist.join(' / ') || '未知艺术家' }}
             <span v-if="c.album"> · {{ c.album }}</span>
             <span v-if="c.year"> · {{ c.year }}</span>
             <span v-if="c.duration_ms"> · {{ formatDuration(c.duration_ms) }}</span>
           </p>
           <div class="mt-1 flex items-center gap-1">
-            <span class="chip bg-zinc-800 text-zinc-500">{{ c.source }}</span>
-            <button class="btn h-6 px-1.5 text-[11px]" @click.stop="applyCandidate(c)">
+            <span class="chip bg-sunken text-ink-muted">{{ c.source }}</span>
+            <button class="btn btn-sm px-1.5 text-2xs" @click.stop="applyCandidate(c)">
               填字段
             </button>
-            <button class="btn h-6 px-1.5 text-[11px]" @click.stop="emit('useCover', c)">
+            <button class="btn btn-sm px-1.5 text-2xs" @click.stop="emit('useCover', c)">
               用封面
             </button>
             <button
               v-if="c.has_lyric"
-              class="btn h-6 px-1.5 text-[11px]"
+              class="btn btn-sm px-1.5 text-2xs"
               :disabled="lyric.isPending.value"
               @click.stop="lyric.mutate(c)"
             >
@@ -316,7 +321,7 @@ function runFingerprint() {
             </button>
             <span
               v-if="appliedKey === `${c.source}:${c.source_id}`"
-              class="chip bg-emerald-500/10 text-emerald-400"
+              class="chip bg-ok-soft text-ok"
               >已填入</span
             >
           </div>

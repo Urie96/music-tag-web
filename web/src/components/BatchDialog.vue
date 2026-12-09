@@ -180,9 +180,9 @@ const canApply = computed(() => {
 })
 
 const statusStyle: Record<string, string> = {
-  ok: 'text-emerald-400',
-  failed: 'text-rose-400',
-  conflict: 'text-amber-400',
+  ok: 'text-ok',
+  failed: 'text-danger',
+  conflict: 'text-warn',
 }
 
 function itemStatus(item: BatchItemResult): string {
@@ -204,9 +204,9 @@ const errorText = computed(() => {
     :description="`${paths.length} 个路径（目录会按需展开）`"
   >
     <div class="space-y-3">
-      <p class="rounded border border-zinc-800 bg-zinc-900/60 p-2 text-[11px] text-zinc-500">
-        每个字段都要显式选择：<span class="text-zinc-300">不改</span> / 设为某个值 /
-        <span class="text-rose-300">清空</span>。默认全部「不改」，只写你动过的那几个字段。
+      <p class="rounded border border-line bg-surface p-2 text-xs text-ink-muted">
+        每个字段都要显式选择：<span class="text-ink">不改</span> / 设为某个值 /
+        <span class="text-danger">清空</span>。默认全部「不改」，只写你动过的那几个字段。
       </p>
 
       <div class="grid grid-cols-[4.5rem_5.5rem_1fr] items-center gap-x-2 gap-y-1">
@@ -214,8 +214,8 @@ const errorText = computed(() => {
           v-for="field in [...TAG_FIELDS, { key: 'lyrics', label: '歌词', kind: 'lyrics', placeholder: '' }]"
           :key="field.key"
         >
-          <span class="text-right text-[11px] text-zinc-500">{{ field.label }}</span>
-          <select v-model="modes[field.key]" class="input h-7 py-0 text-[11px]">
+          <span class="text-right text-xs text-ink-muted">{{ field.label }}</span>
+          <select v-model="modes[field.key]" class="input py-0 text-xs">
             <option value="keep">不改</option>
             <option value="set">设为</option>
             <option value="clear">清空</option>
@@ -224,7 +224,7 @@ const errorText = computed(() => {
             v-if="field.kind === 'lyrics'"
             v-model="values[field.key]"
             rows="2"
-            class="input resize-y font-mono text-[11px]"
+            class="input resize-y font-mono text-xs"
             :disabled="modes[field.key] !== 'set'"
             placeholder="设为时的歌词文本"
             spellcheck="false"
@@ -232,7 +232,7 @@ const errorText = computed(() => {
           <select
             v-else-if="field.kind === 'select'"
             v-model="values[field.key]"
-            class="input h-7 py-0 text-[11px]"
+            class="input py-0 text-xs"
             :disabled="modes[field.key] !== 'set'"
           >
             <option value="">（空）</option>
@@ -241,7 +241,7 @@ const errorText = computed(() => {
           <input
             v-else
             v-model="values[field.key]"
-            class="input h-7 text-[11px]"
+            class="input text-xs"
             :disabled="modes[field.key] !== 'set'"
             :placeholder="('placeholder' in field ? field.placeholder : '') ?? ''"
             spellcheck="false"
@@ -249,50 +249,50 @@ const errorText = computed(() => {
         </template>
       </div>
 
-      <div class="space-y-1.5 rounded border border-zinc-800 p-2">
+      <div class="space-y-1.5 rounded border border-line p-2">
         <CoverPicker v-model="coverRef" :current="null" />
       </div>
 
-      <fieldset class="space-y-1 rounded border border-zinc-800 p-2">
-        <legend class="px-1 text-[11px] text-zinc-500">选项</legend>
-        <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-          <input v-model="recursive" type="checkbox" class="accent-sky-600" />
+      <fieldset class="space-y-1 rounded border border-line p-2">
+        <legend class="px-1 text-xs text-ink-muted">选项</legend>
+        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+          <input v-model="recursive" type="checkbox" class="accent-primary" />
           paths 里的目录递归展开
         </label>
-        <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-          <input v-model="sidecarLrc" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+          <input v-model="sidecarLrc" type="checkbox" class="accent-primary" />
           写同名 <code>.lrc</code>
         </label>
-        <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-          <input v-model="sidecarCover" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+          <input v-model="sidecarCover" type="checkbox" class="accent-primary" />
           写 <code>cover-&lt;专辑&gt;</code> 图片
         </label>
-        <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-          <input v-model="rename" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+          <input v-model="rename" type="checkbox" class="accent-primary" />
           按模板重命名（冲突拒绝，不覆盖）
         </label>
         <input
           v-if="rename"
           v-model="renameTemplate"
-          class="input h-7 font-mono text-[11px]"
+          class="input font-mono text-xs"
           spellcheck="false"
         />
-        <div class="flex items-center gap-3 pt-1 text-[11px] text-zinc-400">
+        <div class="flex items-center gap-3 pt-1 text-xs text-ink-muted">
           <span>出错时</span>
           <label class="flex items-center gap-1">
-            <input v-model="onError" type="radio" value="continue" class="accent-sky-600" /> 继续
+            <input v-model="onError" type="radio" value="continue" class="accent-primary" /> 继续
           </label>
           <label class="flex items-center gap-1">
-            <input v-model="onError" type="radio" value="abort" class="accent-sky-600" /> 中止
+            <input v-model="onError" type="radio" value="abort" class="accent-primary" /> 中止
           </label>
         </div>
       </fieldset>
 
-      <p v-if="errorText" class="text-[11px] text-rose-400">{{ errorText }}</p>
+      <p v-if="errorText" class="text-xs text-danger">{{ errorText }}</p>
 
       <div
         v-if="jobCreated"
-        class="rounded border border-sky-900/60 bg-sky-950/30 p-2 text-[11px] text-sky-300"
+        class="rounded border border-primary bg-primary-soft p-2 text-xs text-primary"
       >
         已转为作业 <code>{{ jobCreated.id }}</code
         >（{{ jobCreated.progress.total }} 个文件），进度去「作业」页看。
@@ -300,23 +300,23 @@ const errorText = computed(() => {
 
       <!-- 预览结果 -->
       <div v-if="preview" ref="previewRef" class="space-y-1">
-        <p class="text-[11px] text-zinc-500">
+        <p class="text-xs text-ink-muted">
           预览（未落盘）：{{ preview.ok }} 成功 / {{ preview.failed }} 失败
         </p>
-        <ul class="max-h-48 overflow-auto rounded border border-zinc-800">
+        <ul class="max-h-48 overflow-auto rounded border border-line">
           <li
             v-for="item in preview.results"
             :key="item.path"
-            class="flex items-start gap-2 border-b border-zinc-800/60 px-2 py-1 text-[11px] last:border-0"
+            class="flex items-start gap-2 border-b border-line px-2 py-1 text-xs last:border-0"
           >
             <span class="shrink-0" :class="statusStyle[itemStatus(item)]">
               {{ item.ok ? '✓' : '✗' }}
             </span>
-            <span class="min-w-0 flex-1 truncate font-mono text-zinc-400">{{ item.path }}</span>
-            <span v-if="item.renamed_to" class="shrink-0 text-zinc-500">
+            <span class="min-w-0 flex-1 truncate font-mono text-ink-muted">{{ item.path }}</span>
+            <span v-if="item.renamed_to" class="shrink-0 text-ink-muted">
               → {{ item.renamed_to }}
             </span>
-            <span v-if="item.error" class="shrink-0 text-rose-400">{{ item.error.code }}</span>
+            <span v-if="item.error" class="shrink-0 text-danger">{{ item.error.code }}</span>
           </li>
         </ul>
       </div>
@@ -324,18 +324,18 @@ const errorText = computed(() => {
 
     <template #footer>
       <div class="flex items-center gap-1.5">
-        <span class="text-[11px] text-zinc-500">
+        <span class="text-xs text-ink-muted">
           {{ activeFields.length }} 个字段 + {{ coverRef.kind !== 'keep' ? '封面' : '封面不改' }}
         </span>
         <button
-          class="btn ml-auto h-7"
+          class="btn btn-sm ml-auto"
           :disabled="!canPreview || batch.isPending.value"
           @click="runPreview"
         >
           预览
         </button>
         <button
-          class="btn btn-primary h-7"
+          class="btn btn-primary btn-sm"
           :disabled="!canApply || batch.isPending.value"
           :title="canApply ? '' : tooManyForSync ? '先预览' : '先预览当前这份改动'"
           @click="runApply"

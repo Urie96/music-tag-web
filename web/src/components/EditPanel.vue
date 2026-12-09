@@ -189,19 +189,19 @@ const lyricStats = computed(() => {
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <!-- 头部 -->
-    <div class="shrink-0 border-b border-zinc-800 px-3 py-2">
+    <div class="shrink-0 border-b border-line px-4 py-3">
       <div class="flex items-baseline gap-2">
-        <p class="min-w-0 flex-1 truncate text-sm font-medium text-zinc-100">
+        <p class="min-w-0 flex-1 truncate text-base font-medium text-ink">
           {{ info?.tags.title || info?.filename || '—' }}
         </p>
-        <button class="text-[11px] text-zinc-500 hover:text-zinc-300" @click="resetDraft">
+        <button class="text-xs text-ink-muted hover:text-ink" @click="resetDraft">
           重置
         </button>
       </div>
-      <p class="truncate font-mono text-[11px] text-zinc-600">{{ path }}</p>
-      <p v-if="info" class="mt-1 flex flex-wrap gap-x-2 text-[11px] text-zinc-500">
+      <p class="truncate font-mono text-xs text-ink-faint">{{ path }}</p>
+      <p v-if="info" class="mt-1 flex flex-wrap gap-x-2 text-xs text-ink-muted">
         <span>{{ info.audio.container }}</span>
-        <span v-if="info.audio.lossless" class="text-emerald-500/80">lossless</span>
+        <span v-if="info.audio.lossless" class="text-ok">lossless</span>
         <span>{{ formatDuration(info.audio.duration_ms) }}</span>
         <span v-if="info.audio.bitrate_kbps">{{ info.audio.bitrate_kbps }} kbps</span>
         <span v-if="info.audio.sample_rate">{{ info.audio.sample_rate }} Hz</span>
@@ -211,12 +211,12 @@ const lyricStats = computed(() => {
     </div>
 
     <!-- 正文 -->
-    <div class="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-      <p v-if="tagsQuery.isPending.value" class="text-xs text-zinc-500">读取标签…</p>
+    <div class="min-h-0 flex-1 space-y-4 overflow-auto p-4">
+      <p v-if="tagsQuery.isPending.value" class="text-xs text-ink-muted">读取标签…</p>
 
       <div
         v-else-if="tagsQuery.error.value"
-        class="rounded border border-rose-900/60 bg-rose-950/30 p-2 text-xs text-rose-300"
+        class="rounded border border-danger/30 bg-danger-soft p-2 text-xs text-danger"
       >
         {{ tagsQuery.error.value instanceof Error ? tagsQuery.error.value.message : '读取失败' }}
       </div>
@@ -224,13 +224,13 @@ const lyricStats = computed(() => {
       <template v-else-if="tags">
         <!-- 试听：原始字节 + Range，后端不转码（docs/api.md §3.19） -->
         <AudioPlayer v-if="playable" :key="`player-${path}`" :src="streamUrl(path)" />
-        <p v-else class="rounded border border-zinc-800 bg-zinc-900/40 p-2 text-[11px] text-zinc-600">
+        <p v-else class="rounded border border-line bg-surface p-2 text-xs text-ink-faint">
           .{{ info?.filename.split('.').pop() }} 浏览器无法试听（容器不支持），只能编辑标签。
         </p>
 
         <p
           v-if="!writable"
-          class="rounded border border-amber-900/60 bg-amber-950/30 p-2 text-[11px] text-amber-300"
+          class="rounded border border-warn/30 bg-warn-soft p-2 text-xs text-warn"
         >
           该文件不可写：{{ info?.capabilities.reason ?? '未知原因' }}
         </p>
@@ -244,51 +244,51 @@ const lyricStats = computed(() => {
         <TagForm :draft="draft" :tags="tags" :disabled="!writable" />
 
         <!-- 写入选项 -->
-        <fieldset class="space-y-1 rounded-md border border-zinc-800 p-2">
-          <legend class="px-1 text-[11px] text-zinc-500">写入选项</legend>
-          <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-            <input v-model="sidecarLrc" type="checkbox" class="accent-sky-600" />
+        <fieldset class="space-y-1.5 rounded-lg border border-line p-3">
+          <legend class="px-1 text-xs text-ink-muted">写入选项</legend>
+          <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+            <input v-model="sidecarLrc" type="checkbox" class="accent-primary" />
             在文件旁写同名 <code>.lrc</code>
           </label>
-          <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-            <input v-model="sidecarCover" type="checkbox" class="accent-sky-600" />
+          <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+            <input v-model="sidecarCover" type="checkbox" class="accent-primary" />
             在文件旁写 <code>cover-&lt;专辑&gt;.jpg</code>
           </label>
-          <label class="flex items-center gap-1.5 text-[11px] text-zinc-400">
-            <input v-model="rename" type="checkbox" class="accent-sky-600" />
+          <label class="flex items-center gap-1.5 text-xs text-ink-muted">
+            <input v-model="rename" type="checkbox" class="accent-primary" />
             按模板重命名文件（冲突时拒绝，不覆盖）
           </label>
           <input
             v-if="rename"
             v-model="renameTemplate"
-            class="input h-7 font-mono text-[11px]"
+            class="input font-mono text-xs"
             placeholder="${artist}/${album}/${tracknumber}. ${title}"
             spellcheck="false"
           />
-          <p v-if="rename" class="text-[10px] text-zinc-600">
+          <p v-if="rename" class="text-xs text-ink-faint">
             变量：${title} ${artist} ${albumartist} ${album} ${genre} ${year} ${tracknumber}
             ${discnumber} ${filename} ${ext}
           </p>
         </fieldset>
 
         <!-- 歌词 -->
-        <details class="rounded-md border border-zinc-800" open>
-          <summary class="cursor-pointer px-2 py-1 text-[11px] text-zinc-400">
+        <details class="rounded-lg border border-line" open>
+          <summary class="cursor-pointer px-3 py-2 text-xs text-ink-muted">
             歌词
-            <span class="ml-1 text-zinc-600">
+            <span class="ml-1 text-ink-faint">
               {{ lyricStats.lines }} 行
               <template v-if="lyricStats.timed"> · 有时间轴</template>
             </span>
           </summary>
-          <div class="space-y-1 p-2 pt-0">
+          <div class="space-y-1.5 p-3 pt-0">
             <textarea
               v-model="draft.lyrics"
               rows="8"
-              class="input w-full resize-y font-mono text-[11px] leading-relaxed"
+              class="input w-full resize-y font-mono text-xs leading-relaxed"
               placeholder="[00:00.00] 歌词…（留空并保存 = 清空文件里的歌词）"
               spellcheck="false"
             />
-            <p v-if="!lyricStats.timed && lyricStats.chars > 0" class="text-[10px] text-amber-500/90">
+            <p v-if="!lyricStats.timed && lyricStats.chars > 0" class="text-xs text-warn">
               没有 <code>[mm:ss.xx]</code> 时间轴，写入后部分播放器不会滚动显示。
             </p>
           </div>
@@ -304,55 +304,56 @@ const lyricStats = computed(() => {
         />
 
         <ul v-if="info?.warnings?.length" class="space-y-0.5">
-          <li v-for="(w, i) in info.warnings ?? []" :key="i" class="text-[11px] text-amber-500/90">
-            ⚠ {{ w }}
+          <li v-for="(w, i) in info.warnings ?? []" :key="i" class="flex items-start gap-1.5 text-xs text-warn">
+            <svg viewBox="0 0 24 24" class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 9v4M12 17h.01M10.3 3.9L2.4 18a1.6 1.6 0 001.4 2.4h16.4A1.6 1.6 0 0021.6 18L13.7 3.9a1.6 1.6 0 00-2.8 0z" />
+            </svg>
+            {{ w }}
           </li>
         </ul>
       </template>
     </div>
 
     <!-- 底部：预览 / 写入 -->
-    <div class="shrink-0 space-y-1.5 border-t border-zinc-800 bg-zinc-900/40 p-2">
-      <p v-if="errorText" class="text-[11px] text-rose-400">{{ errorText }}</p>
-      <p v-if="actionNotice" class="text-[11px] text-emerald-400">{{ actionNotice }}</p>
+    <div class="shrink-0 space-y-2 border-t border-line bg-bg p-3">
+      <p v-if="errorText" class="text-xs text-danger">{{ errorText }}</p>
+      <p v-if="actionNotice" class="text-xs text-ok">{{ actionNotice }}</p>
 
       <div
         v-if="lastPreview"
-        class="max-h-32 space-y-1 overflow-auto rounded border border-zinc-800 bg-zinc-900/60 p-2 text-[11px]"
+        class="max-h-32 space-y-1 overflow-auto rounded-lg border border-line bg-surface p-3 text-xs"
       >
-        <p class="text-zinc-500">
+        <p class="text-ink-muted">
           预览（未落盘）{{ lastPreview.renamed_to ? ` · 将重命名为 ${lastPreview.renamed_to}` : '' }}
         </p>
-        <p v-if="lastPreview.written?.length" class="text-sky-300">
+        <p v-if="lastPreview.written?.length" class="text-primary">
           + {{ lastPreview.written.join(', ') }}
         </p>
-        <p v-if="lastPreview.cleared?.length" class="text-rose-300">
+        <p v-if="lastPreview.cleared?.length" class="text-danger">
           − {{ lastPreview.cleared.join(', ') }}
         </p>
-        <p v-if="lastPreview.unchanged?.length" class="text-zinc-600">
+        <p v-if="lastPreview.unchanged?.length" class="text-ink-faint">
           = {{ lastPreview.unchanged.join(', ') }}
         </p>
-        <p v-if="lastPreview.sidecar_written?.length" class="text-zinc-400">
+        <p v-if="lastPreview.sidecar_written?.length" class="text-ink-muted">
           旁挂：{{ lastPreview.sidecar_written.join(', ') }}
         </p>
-        <p v-for="(w, i) in lastPreview.warnings ?? []" :key="i" class="text-amber-500/90">
-          ⚠ {{ w }}
-        </p>
+        <p v-for="(w, i) in lastPreview.warnings ?? []" :key="i" class="text-warn">{{ w }}</p>
       </div>
 
       <div class="flex items-center gap-1.5">
-        <span class="text-[11px] text-zinc-500">
+        <span class="text-xs text-ink-muted">
           {{ changedFields ? `${changedFields} 个字段改动` : '无字段改动' }}
         </span>
         <button
-          class="btn ml-auto h-7"
+          class="btn ml-auto"
           :disabled="!hasChanges || write.isPending.value || !writable"
           @click="preview"
         >
           预览
         </button>
         <button
-          class="btn btn-primary h-7"
+          class="btn btn-primary"
           :disabled="!canWrite || write.isPending.value || !writable"
           :title="canWrite ? '写入到文件' : '先预览当前这份改动'"
           @click="commit"

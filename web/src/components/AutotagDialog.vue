@@ -84,22 +84,22 @@ function submit() {
     title="批量在线刮削"
     :description="`${paths.length} 个路径 · 始终异步，创建后可看 SSE 进度`"
   >
-    <div class="space-y-3 text-[11px]">
-      <p class="rounded border border-amber-900/50 bg-amber-950/20 p-2 leading-relaxed text-amber-300/90">
+    <div class="space-y-4 text-sm">
+      <p class="rounded border border-warn/30 bg-warn-soft p-2 leading-relaxed text-warn">
         没有标签的文件会用<b>文件名</b>当标题去搜，<code>strict</code> 也可能命中同名但无关的歌。
         结果一定要看作业明细；只想补空字段就勾「只填空字段」。
       </p>
 
       <div class="flex flex-wrap items-center gap-1">
-        <span class="mr-1 text-zinc-500">音源</span>
+        <span class="mr-1 text-ink-muted">音源</span>
         <button
           v-for="s in lookupSources"
           :key="s.id"
-          class="chip border"
+          class="chip border px-2 py-1"
           :class="
             sources.includes(s.id)
-              ? 'border-sky-700 bg-sky-500/10 text-sky-300'
-              : 'border-zinc-800 bg-zinc-900 text-zinc-500'
+              ? 'border-primary bg-primary-soft text-primary'
+              : 'border-line bg-surface text-ink-muted'
           "
           @click="toggleSource(s.id)"
         >
@@ -108,16 +108,16 @@ function submit() {
       </div>
 
       <div class="flex flex-wrap items-center gap-3">
-        <label class="flex items-center gap-1.5 text-zinc-400">
+        <label class="flex items-center gap-1.5 text-ink-muted">
           匹配模式
-          <select v-model="mode" class="btn h-6 py-0 text-[11px]">
+          <select v-model="mode" class="btn btn-sm py-0 text-xs">
             <option value="strict">strict（标题须完全一致）</option>
             <option value="loose">loose（更宽松）</option>
           </select>
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
+        <label class="flex items-center gap-1.5 text-ink-muted">
           重命名冲突
-          <select v-model="onConflict" class="btn h-6 py-0 text-[11px]">
+          <select v-model="onConflict" class="btn btn-sm py-0 text-xs">
             <option value="skip">skip</option>
             <option value="suffix">suffix（加 (2)）</option>
             <option value="fail">fail</option>
@@ -125,53 +125,53 @@ function submit() {
         </label>
       </div>
 
-      <fieldset class="space-y-1 rounded border border-zinc-800 p-2">
-        <legend class="px-1 text-zinc-500">选项</legend>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="recursive" type="checkbox" class="accent-sky-600" />
+      <fieldset class="space-y-1 rounded border border-line p-2">
+        <legend class="px-1 text-ink-muted">选项</legend>
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="recursive" type="checkbox" class="accent-primary" />
           目录递归展开
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="onlyEmpty" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="onlyEmpty" type="checkbox" class="accent-primary" />
           只填空字段（不覆盖已有标签）
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="writeLyrics" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="writeLyrics" type="checkbox" class="accent-primary" />
           写歌词到标签
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="writeCover" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="writeCover" type="checkbox" class="accent-primary" />
           写封面
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="lrcFile" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="lrcFile" type="checkbox" class="accent-primary" />
           同时写 <code>.lrc</code> 文件
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="coverFile" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="coverFile" type="checkbox" class="accent-primary" />
           同时写封面文件
         </label>
-        <label class="flex items-center gap-1.5 text-zinc-400">
-          <input v-model="rename" type="checkbox" class="accent-sky-600" />
+        <label class="flex items-center gap-1.5 text-ink-muted">
+          <input v-model="rename" type="checkbox" class="accent-primary" />
           命中后按模板重命名
         </label>
         <template v-if="rename">
-          <input v-model="renameTemplate" class="input h-7 font-mono text-[11px]" spellcheck="false" />
-          <p class="text-[10px] text-zinc-600">
+          <input v-model="renameTemplate" class="input font-mono text-xs" spellcheck="false" />
+          <p class="text-xs text-ink-faint">
             变量：${title} ${artist} ${albumartist} ${album} ${genre} ${year} ${tracknumber}
             ${discnumber} ${filename} ${ext}
           </p>
         </template>
       </fieldset>
 
-      <p v-if="errorText" class="text-rose-400">{{ errorText }}</p>
+      <p v-if="errorText" class="text-danger">{{ errorText }}</p>
     </div>
 
     <template #footer>
       <div class="flex items-center gap-1.5">
-        <span class="text-zinc-500 text-[11px]">{{ sources.length }} 个音源</span>
+        <span class="text-ink-muted text-xs">{{ sources.length }} 个音源</span>
         <button
-          class="btn btn-primary ml-auto h-7"
+          class="btn btn-primary btn-sm ml-auto"
           :disabled="start.isPending.value || sources.length === 0"
           @click="submit"
         >

@@ -18,9 +18,9 @@ const languageDetected = computed(
 </script>
 
 <template>
-  <div class="grid grid-cols-[5.5rem_1fr] items-center gap-x-3 gap-y-1.5">
+  <div class="grid grid-cols-[5.5rem_1fr] items-center gap-x-3 gap-y-2">
     <template v-for="field in TAG_FIELDS" :key="field.key">
-      <label :for="`tag-${field.key}`" class="text-right text-[11px] text-zinc-500">
+      <label :for="`tag-${field.key}`" class="text-right text-xs text-ink-muted">
         {{ field.label }}
       </label>
 
@@ -30,7 +30,7 @@ const languageDetected = computed(
           v-if="field.kind === 'multi'"
           :id="`tag-${field.key}`"
           v-model="draft[field.key]"
-          class="input h-8 text-[13px]"
+          class="input h-10 text-sm"
           :placeholder="field.placeholder"
           :disabled="disabled"
           spellcheck="false"
@@ -41,7 +41,7 @@ const languageDetected = computed(
           v-else-if="field.kind === 'select'"
           :id="`tag-${field.key}`"
           v-model="draft[field.key]"
-          class="input h-8 text-[13px]"
+          class="input h-10 text-sm"
           :disabled="disabled"
         >
           <option value="">（未设置）</option>
@@ -53,7 +53,7 @@ const languageDetected = computed(
           <input
             :id="`tag-${field.key}`"
             v-model="draft[field.key]"
-            class="input h-8 text-[13px]"
+            class="input h-10 text-sm"
             list="tag-language-options"
             placeholder="未设置"
             :disabled="disabled"
@@ -64,7 +64,7 @@ const languageDetected = computed(
           </datalist>
           <span
             v-if="languageDetected"
-            class="chip shrink-0 bg-zinc-800 text-zinc-500"
+            class="chip shrink-0 bg-sunken text-ink-muted"
             title="该值是后端从歌词推断的，文件里并没有写"
             >推断</span
           >
@@ -75,7 +75,7 @@ const languageDetected = computed(
           v-else
           :id="`tag-${field.key}`"
           v-model="draft[field.key]"
-          class="input h-8 text-[13px]"
+          class="input h-10 text-sm"
           :class="{ 'font-mono': field.kind === 'pair' || field.kind === 'date' }"
           :placeholder="field.placeholder"
           :disabled="disabled"

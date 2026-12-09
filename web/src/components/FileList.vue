@@ -25,7 +25,8 @@ const emit = defineEmits<{
 }>()
 
 const scrollRef = ref<HTMLDivElement | null>(null)
-const ROW_HEIGHT = 34
+/** 与模板里的行高保持一致（44px = 14px 正文 + 舒适点击区） */
+const ROW_HEIGHT = 44
 
 const virtualizer = useVirtualizer(
   computed(() => ({
@@ -55,29 +56,55 @@ function activate(entry: FileEntry) {
   if (entry.kind === 'dir') emit('openDir', entry.path)
   else emit('select', entry)
 }
+
+function rowClass(entry: FileEntry) {
+  const editable = entry.supported || entry.kind === 'dir'
+  if (props.active === entry.path)
+    return [
+      'bg-primary-soft text-ink font-medium shadow-[inset_2px_0_0_var(--color-primary)]',
+      editable ? '' : 'opacity-60',
+    ]
+  if (selectedSet.value.has(entry.path))
+    return ['bg-sunken text-ink', editable ? '' : 'opacity-60']
+  return [
+    'text-ink hover:bg-sunken/70',
+    editable ? '' : 'opacity-45',
+  ]
+}
 </script>
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <div
-      class="flex h-8 shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-900/40 px-2 text-[11px] text-zinc-500"
+      class="flex h-9 shrink-0 items-center gap-3 border-b border-line px-3 text-2xs font-medium text-ink-muted"
     >
       <input
         type="checkbox"
-        class="accent-sky-600"
+        class="h-4 w-4 shrink-0 accent-primary"
         :checked="allSelected"
         title="全选本页"
+        aria-label="全选本页"
         @change="emit('toggleAll')"
       />
-      <span class="min-w-0 flex-1 pl-1">名称</span>
-      <span class="w-20 text-right">大小</span>
-      <span class="w-32 text-right">修改时间</span>
-      <span class="w-16 text-right">状态</span>
+      <span class="min-w-0 max-w-[32rem] flex-1">名称</span>
+      <span class="ml-auto w-24 text-right">大小</span>
+      <span class="w-36 text-right">修改时间</span>
+      <span class="w-20 text-right">状态</span>
     </div>
 
     <div ref="scrollRef" class="min-h-0 flex-1 overflow-auto">
-      <div v-if="entries.length === 0" class="p-8 text-center text-xs text-zinc-600">
-        此目录没有可显示的文件
+      <div v-if="entries.length === 0" class="flex flex-col items-center gap-2 py-16">
+        <svg
+          viewBox="0 0 24 24"
+          class="h-8 w-8 text-line-strong"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          aria-hidden="true"
+        >
+          <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+        </svg>
+        <p class="text-sm text-ink-faint">此目录没有可显示的文件</p>
       </div>
 
       <div v-else :style="{ height: `${totalSize}px`, position: 'relative' }">
@@ -94,15 +121,8 @@ function activate(entry: FileEntry) {
           }"
         >
           <div
-            class="flex h-full items-center gap-2 border-b border-zinc-900/60 px-2 text-[13px] select-none"
-            :class="[
-              active === entries[item.index]!.path
-                ? 'bg-sky-500/10 text-sky-200'
-                : selectedSet.has(entries[item.index]!.path)
-                  ? 'bg-zinc-800/70 text-zinc-200'
-                  : 'text-zinc-300 hover:bg-zinc-800/50',
-              entries[item.index]!.supported || entries[item.index]!.kind === 'dir' ? '' : 'opacity-40',
-            ]"
+            class="flex h-full items-center gap-3 border-b border-line/60 px-3 text-sm select-none transition-colors duration-100"
+            :class="rowClass(entries[item.index]!)"
             :title="
               entries[item.index]!.supported || entries[item.index]!.kind === 'dir'
                 ? entries[item.index]!.path
@@ -116,9 +136,10 @@ function activate(entry: FileEntry) {
           >
             <input
               type="checkbox"
-              class="shrink-0 accent-sky-600"
+              class="h-4 w-4 shrink-0 accent-primary"
               :checked="selectedSet.has(entries[item.index]!.path)"
-              :title="'选中（Shift 连选）'"
+              :aria-label="`选择 ${entries[item.index]!.name}`"
+              title="选中（Shift 连选）"
               @click.stop="emit('toggle', entries[item.index]!, ($event as MouseEvent).shiftKey)"
             />
 
@@ -130,45 +151,55 @@ function activate(entry: FileEntry) {
               "
               :src="coverUrl(entries[item.index]!.path, 'thumb')"
               alt=""
-              class="h-6 w-6 shrink-0 rounded object-cover"
+              class="h-8 w-8 shrink-0 rounded-md border border-line object-cover"
               loading="lazy"
               @error="onCoverError(entries[item.index]!.path)"
             />
             <svg
               v-else-if="entries[item.index]!.kind === 'dir'"
-              viewBox="0 0 16 16"
-              class="h-4 w-4 shrink-0 text-amber-500/80"
-              fill="currentColor"
+              viewBox="0 0 24 24"
+              class="h-5 w-5 shrink-0 text-primary/80"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              aria-hidden="true"
             >
-              <path
-                d="M1.5 3.5A1 1 0 012.5 2.5h3l1 1.5h6a1 1 0 011 1v7a1 1 0 01-1 1h-11a1 1 0 01-1-1z"
-              />
+              <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
             </svg>
-            <svg v-else viewBox="0 0 16 16" class="h-4 w-4 shrink-0 text-zinc-500" fill="currentColor">
-              <path d="M9 1.5H3.5a1 1 0 00-1 1v11a1 1 0 001 1h9a1 1 0 001-1V6zM9 2.8L12.2 6H9z" />
+            <svg
+              v-else
+              viewBox="0 0 24 24"
+              class="h-5 w-5 shrink-0 text-ink-faint"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              aria-hidden="true"
+            >
+              <path d="M13 3H6a1 1 0 00-1 1v16a1 1 0 001 1h12a1 1 0 001-1V9z" />
+              <path d="M13 3v6h6" />
             </svg>
 
-            <span class="min-w-0 flex-1 truncate">
+            <span class="min-w-0 max-w-[32rem] flex-1 truncate">
               {{ entries[item.index]!.name }}
               <span
                 v-if="entries[item.index]!.has_sidecar_lrc"
-                class="ml-1 text-[10px] text-zinc-500"
+                class="chip ml-1 bg-sunken text-ink-faint"
                 title="同目录存在同名 .lrc"
                 >lrc</span
               >
             </span>
 
-            <span class="w-20 shrink-0 text-right text-[11px] text-zinc-500">
+            <span class="ml-auto w-24 shrink-0 text-right text-2xs tabular-nums text-ink-faint">
               {{
                 entries[item.index]!.kind === 'dir'
                   ? '—'
                   : formatBytes(entries[item.index]!.size_bytes)
               }}
             </span>
-            <span class="w-32 shrink-0 text-right text-[11px] text-zinc-500">
+            <span class="w-36 shrink-0 text-right text-2xs tabular-nums text-ink-faint">
               {{ formatDateTime(entries[item.index]!.mtime) }}
             </span>
-            <span class="flex w-16 shrink-0 justify-end">
+            <span class="flex w-20 shrink-0 justify-end">
               <RecordBadge :record="entries[item.index]!.record" />
             </span>
           </div>

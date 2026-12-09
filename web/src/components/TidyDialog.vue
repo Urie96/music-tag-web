@@ -107,11 +107,11 @@ const statusLabel: Record<string, string> = {
 }
 
 const statusStyle: Record<string, string> = {
-  ok: 'text-emerald-400',
-  conflict: 'text-amber-400',
-  skipped: 'text-zinc-500',
-  rolled_back: 'text-rose-400',
-  failed: 'text-rose-400',
+  ok: 'text-ok',
+  conflict: 'text-warn',
+  skipped: 'text-ink-muted',
+  rolled_back: 'text-danger',
+  failed: 'text-danger',
 }
 
 const conflicts = computed(() => preview.value?.moves.filter((m) => m.status === 'conflict').length ?? 0)
@@ -130,64 +130,64 @@ const errorText = computed(() => {
     title="整理文件夹"
     :description="`${paths.length} 个路径 · 只移动不改名 · 先预览再执行`"
   >
-    <div class="space-y-3 text-[11px]">
+    <div class="space-y-4 text-sm">
       <div class="grid grid-cols-[5rem_1fr] items-center gap-x-2 gap-y-1.5">
-        <span class="text-right text-zinc-500">目标根目录</span>
-        <input v-model="root" class="input h-7 font-mono text-[11px]" spellcheck="false" />
+        <span class="text-right text-ink-muted">目标根目录</span>
+        <input v-model="root" class="input font-mono text-xs" spellcheck="false" />
 
-        <span class="text-right text-zinc-500">分组</span>
+        <span class="text-right text-ink-muted">分组</span>
         <div class="flex items-center gap-1">
-          <select v-for="(_, i) in levels" :key="i" v-model="levels[i]" class="btn h-7 py-0 text-[11px]">
+          <select v-for="(_, i) in levels" :key="i" v-model="levels[i]" class="btn btn-sm py-0 text-xs">
             <option value="">（不使用）</option>
             <option v-for="f in GROUP_FIELDS" :key="f.value" :value="f.value">{{ f.label }}</option>
           </select>
         </div>
 
-        <span class="text-right text-zinc-500">空值占位</span>
-        <input v-model="unknown" class="input h-7 w-32 text-[11px]" spellcheck="false" />
+        <span class="text-right text-ink-muted">空值占位</span>
+        <input v-model="unknown" class="input w-32 text-xs" spellcheck="false" />
 
-        <span class="text-right text-zinc-500">冲突策略</span>
-        <select v-model="onConflict" class="btn h-7 w-40 py-0 text-[11px]">
+        <span class="text-right text-ink-muted">冲突策略</span>
+        <select v-model="onConflict" class="btn btn-sm w-40 py-0 text-xs">
           <option value="suffix">suffix（加 (2)）</option>
           <option value="skip">skip（跳过）</option>
           <option value="fail">fail（整批回滚）</option>
         </select>
       </div>
 
-      <label class="flex items-center gap-1.5 text-zinc-400">
-        <input v-model="recursive" type="checkbox" class="accent-sky-600" />
+      <label class="flex items-center gap-1.5 text-ink-muted">
+        <input v-model="recursive" type="checkbox" class="accent-primary" />
         目录递归展开
       </label>
 
-      <p class="rounded border border-amber-900/50 bg-amber-950/20 p-2 leading-relaxed text-amber-300/90">
+      <p class="rounded border border-warn/30 bg-warn-soft p-2 leading-relaxed text-warn">
         移动不可逆（同盘 rename 没有回收站）。预览里的 <code>from → to</code> 请逐条确认。
       </p>
 
-      <p v-if="errorText" class="text-rose-400">{{ errorText }}</p>
+      <p v-if="errorText" class="text-danger">{{ errorText }}</p>
 
-      <div v-if="done" class="rounded border border-emerald-900/60 bg-emerald-950/20 p-2 text-emerald-300">
+      <div v-if="done" class="rounded border border-ok/40 bg-ok-soft p-2 text-ok">
         已移动 {{ done.moved }} 个文件，新建 {{ done.created.length }} 个目录。
       </div>
 
       <div v-if="preview" ref="previewRef" class="space-y-1">
-        <p class="text-zinc-500">
+        <p class="text-ink-muted">
           预览：{{ preview.moves.length }} 条移动 ·
           {{ preview.created_dirs.length }} 个新目录
-          <span v-if="conflicts" class="text-amber-400"> · {{ conflicts }} 处冲突</span>
+          <span v-if="conflicts" class="text-warn"> · {{ conflicts }} 处冲突</span>
         </p>
-        <ul class="max-h-56 overflow-auto rounded border border-zinc-800">
+        <ul class="max-h-56 overflow-auto rounded border border-line">
           <li
             v-for="move in preview.moves"
             :key="`${move.from}->${move.to}`"
-            class="border-b border-zinc-800/60 px-2 py-1 last:border-0"
+            class="border-b border-line px-2 py-1 last:border-0"
           >
             <div class="flex items-center gap-1.5">
               <span class="chip shrink-0" :class="statusStyle[move.status]">
                 {{ statusLabel[move.status] ?? move.status }}
               </span>
-              <span class="min-w-0 flex-1 truncate font-mono text-zinc-400">{{ move.from }}</span>
+              <span class="min-w-0 flex-1 truncate font-mono text-ink-muted">{{ move.from }}</span>
             </div>
-            <div class="truncate pl-1 font-mono text-zinc-600">→ {{ move.to }}</div>
+            <div class="truncate pl-1 font-mono text-ink-faint">→ {{ move.to }}</div>
           </li>
         </ul>
       </div>
@@ -195,12 +195,12 @@ const errorText = computed(() => {
 
     <template #footer>
       <div class="flex items-center gap-1.5">
-        <span class="text-[11px] text-zinc-500">{{ groupBy.length }} 级分组</span>
-        <button class="btn ml-auto h-7" :disabled="!canRun || tidy.isPending.value" @click="runPreview">
+        <span class="text-xs text-ink-muted">{{ groupBy.length }} 级分组</span>
+        <button class="btn btn-sm ml-auto" :disabled="!canRun || tidy.isPending.value" @click="runPreview">
           预览
         </button>
         <button
-          class="btn btn-primary h-7"
+          class="btn btn-primary btn-sm"
           :disabled="!canApply || tidy.isPending.value"
           :title="canApply ? '' : '先预览这份设置'"
           @click="runApply"

@@ -186,32 +186,44 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
 <template>
   <div class="flex h-full min-h-0">
     <!-- 左：目录树 + 路径输入 -->
-    <aside class="flex w-64 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/20">
-      <div class="border-b border-zinc-800 p-2">
+    <aside class="hidden w-60 shrink-0 flex-col border-r border-line bg-bg lg:flex">
+      <div class="border-b border-line p-3">
         <form @submit.prevent="go(pathInput)">
           <input
             v-model="pathInput"
-            class="input text-xs"
-            placeholder="输入路径后回车，如 /music/周杰伦"
+            class="input h-9 font-mono text-2xs"
+            placeholder="/music/周杰伦"
+            aria-label="跳转到目录"
             spellcheck="false"
           />
         </form>
       </div>
-      <div class="min-h-0 flex-1 overflow-auto p-1.5">
+      <div class="min-h-0 flex-1 overflow-auto p-2">
         <DirTree :path="'/' as string" :label="rootLabel" :current-path="path" @navigate="go" />
       </div>
     </aside>
 
     <!-- 中：文件列表 -->
-    <section class="flex min-w-0 flex-1 flex-col">
-      <!-- 面包屑 + 工具栏 -->
-      <div class="flex h-9 shrink-0 items-center gap-2 border-b border-zinc-800 px-3">
-        <nav class="flex min-w-0 items-center gap-1 text-xs">
+    <section class="flex min-w-0 flex-1 flex-col bg-surface">
+      <!-- 面包屑 + 工具栏（一行，次要项收进 ⋯） -->
+      <div class="flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
+        <nav class="hidden min-w-0 items-center gap-0.5 text-sm sm:flex" aria-label="面包屑">
           <template v-for="(crumb, i) in crumbs" :key="crumb.path">
-            <span v-if="i > 0" class="text-zinc-700">/</span>
+            <svg
+              v-if="i > 0"
+              viewBox="0 0 16 16"
+              class="h-3.5 w-3.5 shrink-0 text-line-strong"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              aria-hidden="true"
+            >
+              <path d="M6 4l4 4-4 4" />
+            </svg>
             <button
-              class="truncate rounded px-1 py-0.5 hover:bg-zinc-800"
-              :class="i === crumbs.length - 1 ? 'text-zinc-200' : 'text-zinc-400'"
+              class="truncate rounded px-1.5 py-1 transition-colors duration-100 hover:bg-sunken"
+              :class="i === crumbs.length - 1 ? 'font-medium text-ink' : 'text-ink-muted hover:text-ink'"
+              :aria-current="i === crumbs.length - 1 ? 'page' : undefined"
               @click="go(crumb.path)"
             >
               {{ crumb.name }}
@@ -219,52 +231,123 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
           </template>
         </nav>
 
-        <div class="ml-auto flex shrink-0 items-center gap-1.5">
-          <input
-            v-model="q"
-            class="input h-7 w-40 text-xs"
-            placeholder="筛选文件名"
-            spellcheck="false"
-          />
-          <select v-model="sort" class="btn h-7 py-0 text-xs">
+        <div class="ml-auto flex shrink-0 items-center gap-2">
+          <div class="relative">
+            <svg
+              viewBox="0 0 24 24"
+              class="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-ink-faint"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-4.5-4.5" />
+            </svg>
+            <input
+              v-model="q"
+              class="input h-9 w-52 pr-3 pl-8 text-sm"
+              placeholder="筛选文件名"
+              aria-label="筛选文件名"
+              spellcheck="false"
+            />
+          </div>
+
+          <select
+            v-model="sort"
+            class="input hidden h-9 w-auto text-xs xl:block"
+            aria-label="排序字段"
+          >
             <option value="name">名称</option>
             <option value="mtime">时间</option>
             <option value="size">大小</option>
           </select>
-          <button class="btn h-7" :title="order === 'asc' ? '升序' : '降序'" @click="order = order === 'asc' ? 'desc' : 'asc'">
-            {{ order === 'asc' ? '↑' : '↓' }}
-          </button>
-          <label class="flex items-center gap-1 text-[11px] text-zinc-500" title="显示 wma/tta/图片等不支持的文件">
-            <input v-model="includeUnsupported" type="checkbox" class="accent-sky-600" />
-            全部
-          </label>
-          <label
-            class="flex items-center gap-1 text-[11px] text-zinc-500"
-            title="显示内嵌封面缩略图；每个文件一次 /cover 请求，大目录会慢"
+
+          <button
+            class="btn hidden h-9 w-9 px-0 xl:inline-flex"
+            :title="order === 'asc' ? '升序' : '降序'"
+            :aria-label="order === 'asc' ? '当前升序，点击改为降序' : '当前降序，点击改为升序'"
+            @click="order = order === 'asc' ? 'desc' : 'asc'"
           >
-            <input v-model="showCover" type="checkbox" class="accent-sky-600" />
-            封面
-          </label>
-          <button class="btn h-7" :disabled="isFetching" @click="refetch()">刷新</button>
-          <button class="btn h-7" title="对当前目录（或多选）批量刮削" @click="autotagOpen = true">
+            <svg
+              viewBox="0 0 16 16"
+              class="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              aria-hidden="true"
+            >
+              <path v-if="order === 'asc'" d="M8 13V3M4 7l4-4 4 4" />
+              <path v-else d="M8 3v10M4 9l4 4 4-4" />
+            </svg>
+          </button>
+
+          <details class="relative">
+            <summary
+              class="btn h-9 w-9 list-none px-0 [&::-webkit-details-marker]:hidden"
+              title="显示选项与刷新"
+              aria-label="显示选项与刷新"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                class="h-4 w-4"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <circle cx="3.5" cy="8" r="1.3" />
+                <circle cx="8" cy="8" r="1.3" />
+                <circle cx="12.5" cy="8" r="1.3" />
+              </svg>
+            </summary>
+
+            <div
+              class="absolute right-0 z-20 mt-1.5 w-60 rounded-xl border border-line bg-surface p-2 shadow-lg"
+            >
+              <label
+                class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink hover:bg-sunken"
+                title="显示 wma/tta/图片等不支持的文件"
+              >
+                <input v-model="includeUnsupported" type="checkbox" class="h-4 w-4 accent-primary" />
+                显示不支持的格式
+              </label>
+              <label
+                class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink hover:bg-sunken"
+                title="显示内嵌封面缩略图；每个文件一次 /cover 请求，大目录会慢"
+              >
+                <input v-model="showCover" type="checkbox" class="h-4 w-4 accent-primary" />
+                显示封面缩略图
+              </label>
+              <div class="my-1 h-px bg-line"></div>
+              <button class="btn btn-sm w-full justify-start" :disabled="isFetching" @click="refetch()">
+                {{ isFetching ? '加载中…' : '刷新列表' }}
+              </button>
+            </div>
+          </details>
+
+          <span class="mx-0.5 h-6 w-px bg-line" aria-hidden="true"></span>
+
+          <button class="btn" title="对当前目录（或多选）批量刮削" @click="autotagOpen = true">
             刮削
           </button>
-          <button class="btn h-7" title="按标签整理当前目录（或多选）" @click="tidyOpen = true">
+          <button class="btn" title="按标签整理当前目录（或多选）" @click="tidyOpen = true">
             整理
           </button>
         </div>
       </div>
 
       <!-- 错误 -->
-      <div v-if="errorInfo" class="border-b border-rose-900/50 bg-rose-950/30 px-3 py-2 text-xs">
-        <span class="font-mono text-rose-400">{{ errorInfo.code }}</span>
-        <span class="ml-2 text-rose-300">{{ errorInfo.message }}</span>
+      <div
+        v-if="errorInfo"
+        class="flex items-center gap-2 border-b border-danger/30 bg-danger-soft px-4 py-2.5 text-xs"
+      >
+        <span class="chip bg-surface font-mono text-danger">{{ errorInfo.code }}</span>
+        <span class="text-danger">{{ errorInfo.message }}</span>
       </div>
 
       <!-- 截断提示 -->
       <div
         v-if="data?.truncated"
-        class="border-b border-amber-900/50 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-300"
+        class="border-b border-warn/30 bg-warn-soft px-4 py-2 text-2xs text-warn"
       >
         该目录条目超过 5000，已截断显示，请用筛选或直接输入子路径。
       </div>
@@ -272,13 +355,13 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
       <!-- 多选工具条 -->
       <div
         v-if="selectedPaths.length"
-        class="flex h-8 shrink-0 items-center gap-2 border-b border-sky-900/50 bg-sky-950/30 px-3 text-[11px]"
+        class="flex h-10 shrink-0 items-center gap-2 border-b border-primary/30 bg-primary-soft px-4 text-xs"
       >
-        <span class="text-sky-300">已选 {{ selectedPaths.length }} 项</span>
-        <button class="btn h-6 text-[11px]" @click="batchOpen = true">批量写标签</button>
-        <button class="btn h-6 text-[11px]" @click="autotagOpen = true">批量刮削</button>
-        <button class="btn h-6 text-[11px]" @click="tidyOpen = true">整理</button>
-        <button class="btn ml-auto h-6 text-[11px]" @click="selectedPaths = []">清空选择</button>
+        <span class="chip bg-surface font-semibold text-primary">已选 {{ selectedPaths.length }} 项</span>
+        <button class="btn btn-sm" @click="batchOpen = true">批量写标签</button>
+        <button class="btn btn-sm" @click="autotagOpen = true">批量刮削</button>
+        <button class="btn btn-sm" @click="tidyOpen = true">整理</button>
+        <button class="btn btn-sm btn-ghost ml-auto" @click="selectedPaths = []">清空选择</button>
       </div>
 
       <FileList
@@ -294,27 +377,46 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
 
       <!-- 状态栏 -->
       <div
-        class="flex h-7 shrink-0 items-center gap-3 border-t border-zinc-800 px-3 text-[11px] text-zinc-500"
+        class="flex h-8 shrink-0 items-center gap-3 border-t border-line bg-bg px-4 text-2xs text-ink-muted"
       >
         <span>{{ dirCount }} 个目录 / {{ fileCount }} 个文件</span>
         <span v-if="summary">合计 {{ formatBytes(summary.bytes) }}</span>
-        <span v-if="isFetching" class="text-sky-400">加载中…</span>
-        <span v-if="toast" class="truncate text-emerald-400">{{ toast }}</span>
-        <span v-if="data" class="ml-auto font-mono text-zinc-600">{{ data.path }}</span>
+        <span v-if="isFetching" class="text-primary">加载中…</span>
+        <span v-if="toast" class="truncate text-ok">{{ toast }}</span>
+        <span v-if="data" class="ml-auto font-mono text-ink-faint">{{ data.path }}</span>
       </div>
     </section>
 
     <!-- 右：编辑面板 -->
-    <aside
-      class="flex w-[26rem] shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/20 xl:w-[32rem]"
-    >
-      <div v-if="!selected" class="p-4 text-xs text-zinc-600">从列表里选一个文件开始编辑</div>
+    <aside class="flex w-[22rem] shrink-0 flex-col border-l border-line bg-bg min-[1360px]:w-[34rem] min-[1600px]:w-[40rem] min-[1920px]:w-[44rem]">
       <div
-        v-else-if="!selected.supported"
-        class="p-4 text-xs text-zinc-500"
+        v-if="!selected"
+        class="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <p class="text-rose-400">不支持的格式：.{{ selected.ext }}</p>
-        <p class="mt-1">后端只读不了也写不了这类容器（wma/tta 等，见 docs/api.md §7.2）。</p>
+        <svg
+          viewBox="0 0 24 24"
+          class="h-10 w-10 text-line-strong"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          aria-hidden="true"
+        >
+          <path d="M9 18V6l10-2v12" />
+          <circle cx="6.5" cy="18" r="2.5" />
+          <circle cx="16.5" cy="16" r="2.5" />
+        </svg>
+        <div>
+          <p class="text-sm font-medium text-ink">未选择文件</p>
+          <p class="mt-1 text-xs text-ink-muted">
+            从左侧列表选一个文件，这里会显示标签、封面、歌词与试听。
+          </p>
+        </div>
+      </div>
+      <div v-else-if="!selected.supported" class="space-y-2 p-5 text-sm">
+        <p class="font-medium text-danger">不支持的格式：.{{ selected.ext }}</p>
+        <p class="text-xs leading-relaxed text-ink-muted">
+          后端读不了也写不了这类容器（wma/tta 等，见 docs/api.md §7.2）。
+        </p>
       </div>
       <EditPanel
         v-else
@@ -330,13 +432,13 @@ const dirCount = computed(() => entries.value.filter((e) => e.kind === 'dir').le
       title="还有未保存的改动"
       description="切换会丢弃当前文件的编辑"
     >
-      <p class="text-xs leading-relaxed text-zinc-400">
+      <p class="text-xs leading-relaxed text-ink-muted">
         右侧表单里的改动还没写入磁盘。继续会丢掉这些编辑；也可以先回去点「预览 / 写入」。
       </p>
       <template #footer>
-        <div class="flex justify-end gap-1.5">
-          <button class="btn h-7" @click="keepEditing">继续编辑</button>
-          <button class="btn h-7 text-rose-300" @click="discardAndContinue">放弃改动并继续</button>
+        <div class="flex justify-end gap-2">
+          <button class="btn btn-sm" @click="keepEditing">继续编辑</button>
+          <button class="btn btn-sm btn-danger" @click="discardAndContinue">放弃改动并继续</button>
         </div>
       </template>
     </Modal>

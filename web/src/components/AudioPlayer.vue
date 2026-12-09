@@ -115,7 +115,7 @@ watch(
 
 <template>
   <div
-    class="rounded-md border border-zinc-800 bg-zinc-900/60 p-2 outline-none focus:border-sky-700"
+    class="rounded-lg border border-line bg-bg p-3 focus:border-primary"
     tabindex="0"
     role="group"
     aria-label="试听"
@@ -135,7 +135,7 @@ watch(
 
     <div class="flex items-center gap-2">
       <button
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-600 text-white transition-colors hover:bg-sky-500 disabled:opacity-40"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:opacity-40"
         :disabled="!!error"
         :title="playing ? '暂停' : '播放'"
         @click="toggle"
@@ -148,13 +148,13 @@ watch(
         </svg>
       </button>
 
-      <span class="w-10 shrink-0 text-right font-mono text-[11px] text-zinc-400">
+      <span class="w-10 shrink-0 text-right font-mono text-xs text-ink-muted">
         {{ fmt(current) }}
       </span>
 
       <div class="relative min-w-0 flex-1">
-        <div class="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded bg-zinc-700">
-          <div class="h-1 rounded bg-sky-500" :style="{ width: `${percent}%` }" />
+        <div class="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded bg-line-strong">
+          <div class="h-1 rounded bg-primary" :style="{ width: `${percent}%` }" />
         </div>
         <input
           type="range"
@@ -162,7 +162,7 @@ watch(
           :max="duration || 0"
           step="0.1"
           :value="current"
-          class="relative w-full cursor-pointer appearance-none bg-transparent accent-sky-500 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded [&::-webkit-slider-runnable-track]:bg-transparent [&::-webkit-slider-thumb]:mt-[-3px] [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-sky-400"
+          class="relative w-full cursor-pointer appearance-none bg-transparent accent-primary [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded [&::-webkit-slider-runnable-track]:bg-transparent [&::-webkit-slider-thumb]:mt-[-3px] [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary"
           aria-label="播放进度"
           :disabled="!duration"
           @input="onSeekInput"
@@ -172,13 +172,13 @@ watch(
         />
       </div>
 
-      <span class="w-10 shrink-0 font-mono text-[11px] text-zinc-500">{{ fmt(duration) }}</span>
+      <span class="w-10 shrink-0 font-mono text-xs text-ink-muted">{{ fmt(duration) }}</span>
 
-      <button class="btn h-6 px-1.5 text-[10px]" title="后退 10 秒" @click="nudge(-10)">-10s</button>
-      <button class="btn h-6 px-1.5 text-[10px]" title="前进 30 秒" @click="nudge(30)">+30s</button>
+      <button class="btn btn-sm px-1.5 text-xs" title="后退 10 秒" @click="nudge(-10)">-10s</button>
+      <button class="btn btn-sm px-1.5 text-xs" title="前进 30 秒" @click="nudge(30)">+30s</button>
 
       <button
-        class="shrink-0 text-zinc-500 hover:text-zinc-300"
+        class="shrink-0 text-ink-muted hover:text-ink"
         :title="muted ? '取消静音' : '静音'"
         @click="toggleMute"
       >
@@ -197,14 +197,14 @@ watch(
         max="1"
         step="0.05"
         :value="volume"
-        class="w-16 accent-sky-500"
+        class="w-16 accent-primary"
         aria-label="音量"
         @input="setVolume(Number(($event.target as HTMLInputElement).value))"
       />
     </div>
 
-    <p v-if="loading && !error" class="mt-1 text-[10px] text-zinc-600">加载中…</p>
-    <p v-else class="mt-1 text-[10px] text-zinc-700">点这里聚焦后：空格 播放/暂停 · ←/→ ±5 秒</p>
-    <p v-if="error" class="mt-1 text-[10px] text-rose-400">{{ error }}</p>
+    <p v-if="loading && !error" class="mt-1 text-xs text-ink-faint">加载中…</p>
+    <p v-else class="mt-1 text-xs text-ink-faint">点这里聚焦后：空格 播放/暂停 · ←/→ ±5 秒</p>
+    <p v-if="error" class="mt-1 text-xs text-danger">{{ error }}</p>
   </div>
 </template>
