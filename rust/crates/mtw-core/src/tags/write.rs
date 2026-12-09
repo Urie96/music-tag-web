@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::id3::v2::{Frame, Id3v2Tag};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 
 use crate::error::{CoreError, Result};
-use crate::model::{CoverSpec, TagPatch, TagSet, WriteReport, WriteRequest};
+use crate::model::{CoverSpec, FieldValue, Multi, Numberish, TagPatch, TagSet, WriteReport, WriteRequest};
 
 /// 解析后的封面动作（URL 下载 / 上传句柄解析由 API 层完成）。
 #[derive(Debug, Clone)]
@@ -46,8 +47,21 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
         .map_err(|e| CoreError::TagRead(e.to_string()))?;
     let ft = tagged.file_type();
 
+    // FLAC 里可能存在非标准的 ID3v2 前缀块（规范里 FLAC 只有 Vorbis comment）。写标签时
+    // 先把 Vorbis 缺的字段搬过来，保存后再把整块剥掉 —— 否则旧 ID3 会和新写的 Vorbis
+    // 互相矛盾（同一个文件两个 album），而只认 Vorbis 的播放器/工具又看不到它。
+    let stray_id3 = if req.strip_id3 && ft == FileType::Flac {
+        crate::tags::id3_prefix_len(path)
+    } else {
+        None
+    };
+    let mut patch = req.patch.clone();
+    if stray_id3.is_some() {
+        migrate_from_stray_id3(path, &before.tags, &mut patch, &mut report);
+    }
+
     if crate::tags::is_ape(ft) {
-        ape::apply(path, ft, &req.patch, cover, &before.tags, &mut report)?;
+        ape::apply(path, ft, &patch, cover, &before.tags, &mut report)?;
     } else {
         // 借用块：先改标签，块结束后再保存
         {
@@ -59,7 +73,7 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
             let tag = tagged
                 .tag_mut(tt)
                 .ok_or_else(|| CoreError::TagWrite(format!("无法创建 {tt:?} 标签")))?;
-            apply_tag(tag, &req.patch, cover, &before.tags, &mut report);
+            apply_tag(tag, &patch, cover, &before.tags, &mut report);
         }
         if !req.dry_run {
             tagged
@@ -68,17 +82,21 @@ pub fn write(path: &Path, req: &WriteRequest, cover: &CoverAction) -> Result<Wri
         }
     }
 
+    if let Some(skip) = stray_id3 {
+        strip_id3_prefix(path, skip, req.dry_run, &mut report)?;
+    }
+
     // 重命名：在写标签之后、写 sidecar 之前
     let mut final_path = path.to_path_buf();
     if req.rename {
-        if let Some(tpl) = req.patch.filename.as_set() {
-            final_path = rename(path, tpl, &before.tags, &req.patch, req.dry_run, &mut report)?;
+        if let Some(tpl) = patch.filename.as_set() {
+            final_path = rename(path, tpl, &before.tags, &patch, req.dry_run, &mut report)?;
         }
     }
 
     if req.sidecar.lrc || req.sidecar.cover {
         // sidecar 也要用「写入后」的视图，否则同一次请求里新写的歌词/专辑名取不到
-        sidecar(&final_path, req, cover, &overlay(&before.tags, &req.patch), &mut report)?;
+        sidecar(&final_path, req, cover, &overlay(&before.tags, &patch), &mut report)?;
     }
 
     report.dry_run = req.dry_run;
@@ -127,6 +145,13 @@ fn apply_tag(
         tag.remove_key(other); // 禁止双写（D20）
     }
     text(tag, lyrics_key, patch.lyrics.resolve(), before.lyrics.as_deref(), report, "lyrics");
+
+    // 非标准歌词帧（`TXXX:lyrics` 等）清理：通用 `Tag` 层看不到这些帧（它们在
+    // `companion_tag` 里），不删的话刚写的 `USLT` 旁边会留一份旧歌词，清空歌词时
+    // 还会被回退读取重新读出来。
+    if tag_type == TagType::Id3v2 && patch.lyrics.resolve().is_some() {
+        drop_extra_lyrics(tag, report);
+    }
 
     // 日期/年份统一走 RecordingDate（D20 规则 2）
     let date = resolve_date(patch);
@@ -423,6 +448,160 @@ fn sidecar(
                 .push("本次未提供新封面，跳过 cover 文件写入".into()),
         }
     }
+    Ok(())
+}
+
+/// 删掉 ID3v2 里非标准的歌词帧（`TXXX:lyrics` 之类）。
+///
+/// 通用 `Tag` 层看不到这些帧，只能先把 `Tag` 转成 `Id3v2Tag`（转换会把 lofty 藏在
+/// `companion_tag` 里的原始帧合回来），摘掉匹配的帧再转回去等待保存；其余帧
+/// （`neteaseid`、未知帧等）不受影响。
+fn drop_extra_lyrics(tag: &mut Tag, report: &mut WriteReport) {
+    let owned = std::mem::replace(tag, Tag::new(TagType::Id3v2));
+    let mut id3 = Id3v2Tag::from(owned);
+    let mut removed: Vec<String> = Vec::new();
+    id3.retain(|frame| match frame {
+        Frame::UserText(f) if crate::tags::is_lyrics_description(&f.description) => {
+            removed.push(f.description.to_string());
+            false
+        }
+        _ => true,
+    });
+    *tag = Tag::from(id3);
+    if !removed.is_empty() {
+        report
+            .warnings
+            .push(format!("已把非标准歌词帧 TXXX:{} 换成 USLT", removed.join(", ")));
+    }
+}
+
+// ---------------- FLAC 里的非标准 ID3v2 块 ----------------
+
+/// 把 ID3v2 块里、Vorbis 缺的字段补进本次 patch（用户明确指定的字段不覆盖）。
+fn migrate_from_stray_id3(
+    path: &Path,
+    before: &TagSet,
+    patch: &mut TagPatch,
+    report: &mut WriteReport,
+) {
+    let Some(id3) = crate::tags::flac_id3_tagset(path) else {
+        return;
+    };
+    let mut moved: Vec<&str> = Vec::new();
+
+    macro_rules! text {
+        ($field:ident, $label:expr, $missing:expr) => {
+            if matches!(patch.$field, FieldValue::Keep) && $missing {
+                if let Some(v) = id3.$field.clone() {
+                    patch.$field = FieldValue::Set(v);
+                    moved.push($label);
+                }
+            }
+        };
+    }
+    macro_rules! multi {
+        ($field:ident, $label:expr) => {
+            if matches!(patch.$field, FieldValue::Keep)
+                && before.$field.is_empty()
+                && !id3.$field.is_empty()
+            {
+                patch.$field = FieldValue::Set(Multi(id3.$field.clone()));
+                moved.push($label);
+            }
+        };
+    }
+    macro_rules! number {
+        ($field:ident, $label:expr) => {
+            if matches!(patch.$field, FieldValue::Keep) && before.$field.is_none() {
+                if let Some(n) = id3.$field {
+                    patch.$field = FieldValue::Set(Numberish {
+                        number: Some(n),
+                        total: None,
+                    });
+                    moved.push($label);
+                }
+            }
+        };
+    }
+
+    text!(title, "title", before.title.is_none());
+    text!(album, "album", before.album.is_none());
+    text!(comment, "comment", before.comment.is_none());
+    text!(lyrics, "lyrics", before.lyrics.is_none());
+    text!(release_type, "release_type", before.release_type.is_none());
+    // 语言：Vorbis 里只有「按歌词猜出来的」时，ID3 里的真实值优先
+    if matches!(patch.language, FieldValue::Keep)
+        && (before.language.is_none() || before.language_detected)
+    {
+        if let Some(v) = id3.language.clone() {
+            patch.language = FieldValue::Set(v);
+            moved.push("language");
+        }
+    }
+    multi!(artist, "artist");
+    multi!(albumartist, "albumartist");
+    multi!(genre, "genre");
+    number!(track_number, "track_number");
+    number!(disc_number, "disc_number");
+
+    if matches!(patch.date, FieldValue::Keep)
+        && matches!(patch.year, FieldValue::Keep)
+        && before.date.is_none()
+        && before.year.is_none()
+    {
+        if let Some(d) = id3.date.clone() {
+            patch.date = FieldValue::Set(d);
+            moved.push("date");
+        } else if let Some(y) = id3.year {
+            patch.year = FieldValue::Set(Numberish {
+                number: Some(y),
+                total: None,
+            });
+            moved.push("year");
+        }
+    }
+
+    if !moved.is_empty() {
+        report.warnings.push(format!(
+            "已把非标准 ID3v2 块里的 {} 迁移到 Vorbis comment",
+            moved.join("、")
+        ));
+    }
+}
+
+/// 从文件里切掉开头 `skip` 字节（其余字节原样搬移，不碰音频数据）。
+fn strip_id3_prefix(path: &Path, skip: u64, dry_run: bool, report: &mut WriteReport) -> Result<()> {
+    if dry_run {
+        report
+            .warnings
+            .push(format!("dry_run：将剥离非标准 ID3v2 块（{skip} 字节）"));
+        return Ok(());
+    }
+
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| CoreError::TagWrite("路径没有文件名".into()))?;
+    // 同目录临时文件 + rename：中途失败也不会把原文件写坏
+    let tmp = dir.join(format!(".{}.strip", name.to_string_lossy()));
+    {
+        let mut src = std::fs::File::open(path)?;
+        let perms = src.metadata()?.permissions();
+        src.seek(SeekFrom::Start(skip))?;
+        let mut dst = std::fs::File::create(&tmp)?;
+        std::io::copy(&mut src, &mut dst)?;
+        dst.flush()?;
+        drop(dst);
+        std::fs::set_permissions(&tmp, perms)?;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CoreError::TagWrite("剥离 ID3v2 块时替换文件失败".into()));
+    }
+    report
+        .warnings
+        .push(format!("已剥离非标准 ID3v2 块（前缀 {skip} 字节）"));
     Ok(())
 }
 

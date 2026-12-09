@@ -9,12 +9,14 @@ mod write;
 
 use std::path::Path;
 
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::id3::v2::{Frame, Id3v2Tag};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, TagType};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 
 use crate::error::{CoreError, Result};
-use crate::model::{AudioInfo, Capabilities, Tags};
+use crate::model::{AudioInfo, Capabilities, TagSet, Tags};
 
 /// 支持的扩展名（`GET /meta` 的 `allow_ext`，见 D18）。
 pub const ALLOW_EXT: &[&str] = &[
@@ -74,60 +76,12 @@ pub fn read(path: &Path) -> Result<Tags> {
     let mut set = crate::model::TagSet::default();
 
     if let Some(tag) = tag {
-        set.title = tag.title().map(|s| s.to_string());
-        set.artist = tag
-            .get_strings(ItemKey::TrackArtist)
-            .map(|s| s.to_string())
-            .collect();
-        set.albumartist = tag
-            .get_strings(ItemKey::AlbumArtist)
-            .map(|s| s.to_string())
-            .collect();
-        set.album = tag.album().map(|s| s.to_string());
-        set.genre = tag
-            .get_strings(ItemKey::Genre)
-            .map(|s| s.to_string())
-            .collect();
-        set.comment = tag.comment().map(|s| s.to_string());
-        set.lyrics = tag
-            .get_string(ItemKey::Lyrics)
-            .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
-            .map(|s| s.to_string());
-        set.release_type = tag
-            .get_string(ItemKey::MusicBrainzReleaseType)
-            .map(|s| s.to_string());
-        set.language = tag.get_string(ItemKey::Language).map(|s| s.to_string());
+        set = tag_set(tag, &mut warnings);
+    }
 
-        let (n, t) = number_pair(tag, ItemKey::TrackNumber, ItemKey::TrackTotal);
-        set.track_number = n;
-        set.track_total = t;
-        let (n, t) = number_pair(tag, ItemKey::DiscNumber, ItemKey::DiscTotal);
-        set.disc_number = n;
-        set.disc_total = t;
-
-        // 日期优先 RecordingDate；APEv2 只有 Year
-        if let Some(raw) = tag.get_string(ItemKey::RecordingDate) {
-            set.date = Some(raw.to_string());
-            set.year = year_of(raw);
-            if set.year.is_none() {
-                warnings.push(format!("date 原始值 {raw:?} 无法解析出年份"));
-            }
-        } else if let Some(raw) = tag.get_string(ItemKey::Year) {
-            set.year = year_of(raw);
-            if set.year.is_none() {
-                warnings.push(format!("year 原始值 {raw:?} 无法解析为整数"));
-            }
-        }
-
-        // 语言缺失时按歌词猜（与旧实现一致，但显式标注来源）
-        if set.language.is_none() {
-            if let Some(lyrics) = set.lyrics.as_deref() {
-                if let Some(lang) = detect_language(lyrics) {
-                    set.language = Some(lang.to_string());
-                    set.language_detected = true;
-                }
-            }
-        }
+    // FLAC 开头带 ID3v2 块是非标准的（规范里只有 Vorbis comment），写入时会剥掉
+    if ft == FileType::Flac && id3_prefix_len(path).is_some() {
+        warnings.push("文件开头有非标准 ID3v2 块（FLAC 只该有 Vorbis comment），写标签时会自动剥离".into());
     }
 
     let cover = cover::describe_any(path, ft, &tagged)?;
@@ -155,6 +109,137 @@ pub fn read(path: &Path) -> Result<Tags> {
         warnings,
         mtime,
     })
+}
+
+/// 从具体的 `Tag` 抽成 `TagSet`（`read()` 与 FLAC 的 ID3v2 迁移共用同一套取值规则）。
+fn tag_set(tag: &Tag, warnings: &mut Vec<String>) -> TagSet {
+    let mut set = TagSet::default();
+    set.title = tag.title().map(|s| s.to_string());
+    set.artist = tag
+        .get_strings(ItemKey::TrackArtist)
+        .map(|s| s.to_string())
+        .collect();
+    set.albumartist = tag
+        .get_strings(ItemKey::AlbumArtist)
+        .map(|s| s.to_string())
+        .collect();
+    set.album = tag.album().map(|s| s.to_string());
+    set.genre = tag
+        .get_strings(ItemKey::Genre)
+        .map(|s| s.to_string())
+        .collect();
+    set.comment = tag.comment().map(|s| s.to_string());
+    set.lyrics = tag
+        .get_string(ItemKey::Lyrics)
+        .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
+        .map(|s| s.to_string());
+    // 网易云等 tagger 把歌词写在 `TXXX:lyrics`，不在标准 `USLT` 里
+    if set.lyrics.is_none() && tag.tag_type() == TagType::Id3v2 {
+        set.lyrics = extra_lyrics(tag);
+    }
+    set.release_type = tag
+        .get_string(ItemKey::MusicBrainzReleaseType)
+        .map(|s| s.to_string());
+    set.language = tag.get_string(ItemKey::Language).map(|s| s.to_string());
+
+    let (n, t) = number_pair(tag, ItemKey::TrackNumber, ItemKey::TrackTotal);
+    set.track_number = n;
+    set.track_total = t;
+    let (n, t) = number_pair(tag, ItemKey::DiscNumber, ItemKey::DiscTotal);
+    set.disc_number = n;
+    set.disc_total = t;
+
+    // 日期优先 RecordingDate；APEv2 只有 Year
+    if let Some(raw) = tag.get_string(ItemKey::RecordingDate) {
+        set.date = Some(raw.to_string());
+        set.year = year_of(raw);
+        if set.year.is_none() {
+            warnings.push(format!("date 原始值 {raw:?} 无法解析出年份"));
+        }
+    } else if let Some(raw) = tag.get_string(ItemKey::Year) {
+        set.year = year_of(raw);
+        if set.year.is_none() {
+            warnings.push(format!("year 原始值 {raw:?} 无法解析为整数"));
+        }
+    }
+
+    // 语言缺失时按歌词猜（与旧实现一致，但显式标注来源）
+    if set.language.is_none() {
+        if let Some(lyrics) = set.lyrics.as_deref() {
+            if let Some(lang) = detect_language(lyrics) {
+                set.language = Some(lang.to_string());
+                set.language_detected = true;
+            }
+        }
+    }
+    set
+}
+
+/// 从 `TXXX` 帧里取歌词；`USLT` 已经由通用 `Tag` 层覆盖，这里只兜底。
+///
+/// 这些帧在 `Id3v2Tag → Tag` 转换时被丢进 `companion_tag`（`GlobalOptions::
+/// preserve_format_specific_items` 默认开），所以通用 `Tag` 层用 `ItemKey` 查不到；
+/// 但从 `Tag` 转回 `Id3v2Tag` 会把 `companion_tag` 合并回来，于是又能看到它们。
+fn extra_lyrics(tag: &Tag) -> Option<String> {
+    Id3v2Tag::from(tag.clone()).into_iter().find_map(|frame| match frame {
+        Frame::UserText(f) if is_lyrics_description(&f.description) => {
+            let text = f.content.trim_start_matches('\u{feff}');
+            (!text.trim().is_empty()).then(|| text.to_string())
+        }
+        _ => None,
+    })
+}
+
+/// 会被当成歌词的自定义帧描述（`TXXX:<desc>`）。
+///
+/// 网易云等 tagger 用这样的帧代替标准的 `USLT`；lofty 的 Id3v2 映射表里没有
+/// `TXXX:lyrics`，所以读写两侧都得单独处理（见 `extra_lyrics` 与 `tags::write`）。
+pub(crate) const LYRICS_DESCRIPTIONS: &[&str] = &[
+    "lyrics",
+    "lyric",
+    "unsyncedlyrics",
+    "unsynced lyrics",
+    "unsynchronizedlyrics",
+    "unsynchronized lyrics",
+    "unsynchronisedlyrics",
+    "unsynchronised lyrics",
+    "syncedlyrics",
+];
+
+/// 描述是否表示歌词（忽略大小写与首尾空白）。
+pub(crate) fn is_lyrics_description(desc: &str) -> bool {
+    let desc = desc.trim().to_ascii_lowercase();
+    LYRICS_DESCRIPTIONS.contains(&desc.as_str())
+}
+
+/// 文件开头那段 ID3v2 块占多少字节（没有就返回 `None`）。
+pub(crate) fn id3_prefix_len(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut head = [0u8; 10];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[..3] != b"ID3" {
+        return None;
+    }
+    let size = (u64::from(head[6] & 0x7f) << 21)
+        | (u64::from(head[7] & 0x7f) << 14)
+        | (u64::from(head[8] & 0x7f) << 7)
+        | u64::from(head[9] & 0x7f);
+    // 标志位 0x10 = 有 footer（仅 v2.4）
+    let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
+    Some(10 + size + footer)
+}
+
+/// FLAC 开头那段非标准 ID3v2 块的内容（规范里 FLAC 只能有 Vorbis comment）。
+/// 返回 `None` 表示没有这种块；写入时先把 Vorbis 缺的字段从这儿搬过去，再剥掉整块。
+pub(crate) fn flac_id3_tagset(path: &Path) -> Option<TagSet> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let parsed = lofty::flac::FlacFile::read_from(&mut file, ParseOptions::new()).ok()?;
+    let id3 = parsed.id3v2()?;
+    if id3.is_empty() {
+        return None;
+    }
+    let mut warnings = Vec::new();
+    Some(tag_set(&Tag::from(id3.clone()), &mut warnings))
 }
 
 fn container_name(ft: FileType) -> String {

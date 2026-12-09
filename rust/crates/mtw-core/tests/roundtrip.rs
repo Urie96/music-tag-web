@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use lofty::config::WriteOptions;
+use lofty::tag::{Accessor, TagExt};
 use mtw_core::model::{
     CoverSpec, FieldValue, Multi, Numberish, Sidecar, TagPatch, WriteRequest,
 };
@@ -58,6 +60,7 @@ fn write_and_read(file: &Path) -> mtw_core::model::Tags {
         sidecar: Sidecar::default(),
         rename: false,
         dry_run: false,
+        strip_id3: true,
     };
     let action = CoverAction::Set {
         bytes: cover_bytes(),
@@ -211,6 +214,147 @@ fn dry_run_does_not_write() {
         "dry_run 应给出将发生的变更"
     );
     assert_eq!(std::fs::read(&file).unwrap(), before, "文件不应被修改");
+}
+
+/// 非标准歌词帧（网易云风格的 `TXXX:lyrics`）要能读出来；写入时换成 `USLT`，
+/// 否则清空歌词后旧帧会被回退读取重新读出来。
+#[test]
+fn nonstandard_txxx_lyrics() {
+    let (_dir, file) = copy("t.mp3");
+    let old_lrc = "[00:01.00]旧歌词";
+
+    // 手工拼一个带 `TXXX:lyrics` 的 ID3v2 头，替换掉 fixture 自带的标签
+    let mut id3 = lofty::id3::v2::Id3v2Tag::new();
+    id3.insert_user_text("lyrics".into(), old_lrc.into());
+    let mut head = Vec::new();
+    id3.dump_to(&mut head, WriteOptions::default()).unwrap();
+    head.extend_from_slice(strip_id3(&std::fs::read(&file).unwrap()));
+    std::fs::write(&file, &head).unwrap();
+
+    // 1) 读取侧兜底
+    assert_eq!(
+        tags::read(&file).unwrap().tags.lyrics.as_deref(),
+        Some(old_lrc),
+        "应能从 TXXX:lyrics 读到歌词"
+    );
+
+    // 2) 写入侧迁移：warnings 里要有提示，内容要能读回来
+    let req = WriteRequest {
+        patch: TagPatch {
+            lyrics: FieldValue::Set("[00:02.00]新歌词".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let report = tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("TXXX")),
+        "应告知已迁移旧帧，实际 {:?}",
+        report.warnings
+    );
+    assert_eq!(
+        tags::read(&file).unwrap().tags.lyrics.as_deref(),
+        Some("[00:02.00]新歌词")
+    );
+
+    // 3) 清空必须真的清空，旧帧不能让它复活
+    let req = WriteRequest {
+        patch: TagPatch {
+            lyrics: FieldValue::Clear,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    assert!(
+        tags::read(&file).unwrap().tags.lyrics.is_none(),
+        "清空后不应再读到旧歌词"
+    );
+}
+
+/// FLAC 开头的非标准 ID3v2 块：写入时应把 Vorbis 缺的字段搬过去，再整块剥掉。
+#[test]
+fn flac_strips_stray_id3() {
+    let (_dir, file) = copy("t.flac");
+    let audio = std::fs::read(&file).unwrap();
+
+    // 拼 `<ID3v2 带 album/date> + 原 flac>`：模拟网易云等工具产生的文件
+    let mut tag = lofty::tag::Tag::new(lofty::tag::TagType::Id3v2);
+    tag.set_album("Best Of 某合集".to_string());
+    tag.insert_text(lofty::tag::ItemKey::RecordingDate, "2016-10-20".to_string());
+    let mut head = Vec::new();
+    lofty::id3::v2::Id3v2Tag::from(tag)
+        .dump_to(&mut head, WriteOptions::default())
+        .unwrap();
+    head.extend_from_slice(&audio);
+    std::fs::write(&file, &head).unwrap();
+    assert!(std::fs::read(&file).unwrap().starts_with(b"ID3"));
+    let tags_before = tags::read(&file).unwrap();
+    assert!(
+        tags_before.warnings.iter().any(|w| w.contains("ID3v2")),
+        "读取时也应提示非标准 ID3v2 块，实际 {:?}",
+        tags_before.warnings
+    );
+
+    // dry_run：只说不做
+    let req = WriteRequest {
+        patch: TagPatch {
+            genre: FieldValue::Set(Multi(vec!["Dance".into()])),
+            ..Default::default()
+        },
+        dry_run: true,
+        ..Default::default()
+    };
+    let report = tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("dry_run")),
+        "dry_run 应预告剥离，实际 {:?}",
+        report.warnings
+    );
+    assert!(
+        std::fs::read(&file).unwrap().starts_with(b"ID3"),
+        "dry_run 不应改动文件"
+    );
+
+    // 真写：迁移 + 剥离
+    let req = WriteRequest {
+        dry_run: false,
+        ..req
+    };
+    let report = tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("剥离")),
+        "应报告已剥离，实际 {:?}",
+        report.warnings
+    );
+    assert!(
+        !std::fs::read(&file).unwrap().starts_with(b"ID3"),
+        "ID3v2 前缀应已删除"
+    );
+    let set = tags::read(&file).unwrap().tags;
+    assert_eq!(set.album.as_deref(), Some("Best Of 某合集"), "album 应被迁移");
+    assert_eq!(set.date.as_deref(), Some("2016-10-20"), "date 应被迁移");
+    assert_eq!(set.genre, vec!["Dance".to_string()], "用户指定的字段照写");
+
+    // 再写一次不应再报剥离（已经没有了）
+    let report = tags::write(&file, &req, &CoverAction::Keep).unwrap();
+    assert!(
+        !report.warnings.iter().any(|w| w.contains("剥离")),
+        "没有 ID3v2 块时不该报剥离"
+    );
+}
+
+/// 去掉文件头的 ID3v2 标签，只剩音频数据。
+fn strip_id3(bytes: &[u8]) -> &[u8] {
+    if !bytes.starts_with(b"ID3") {
+        return bytes;
+    }
+    let size = (usize::from(bytes[6] & 0x7f) << 21)
+        | (usize::from(bytes[7] & 0x7f) << 14)
+        | (usize::from(bytes[8] & 0x7f) << 7)
+        | usize::from(bytes[9] & 0x7f);
+    let footer = if bytes[5] & 0x10 != 0 { 10 } else { 0 };
+    &bytes[10 + size + footer..]
 }
 
 /// 不支持的后缀直接拒绝。

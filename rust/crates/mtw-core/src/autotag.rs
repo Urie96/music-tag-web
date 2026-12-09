@@ -213,6 +213,7 @@ async fn apply(
         },
         rename: cfg.rename,
         dry_run: false,
+        strip_id3: true,
     };
 
     match crate::tags::write(abs, &req, &cover_action) {

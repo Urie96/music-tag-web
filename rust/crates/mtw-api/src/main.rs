@@ -211,6 +211,9 @@ struct PutTagsBody {
     rename: bool,
     #[serde(default)]
     dry_run: bool,
+    /// FLAC 开头的非标准 ID3v2 块是否在写入时剥离（默认开，见 docs/api.md §7.4 规则 7）
+    #[serde(default = "default_true")]
+    strip_id3: bool,
 }
 
 async fn put_tags(
@@ -231,6 +234,7 @@ async fn put_tags(
         sidecar: body.sidecar,
         rename: body.rename,
         dry_run: body.dry_run,
+        strip_id3: body.strip_id3,
     };
     match mtw_core::tags::write(&abs, &req, &action) {
         Ok(mut report) => {
@@ -687,6 +691,8 @@ struct BatchBody {
     rename: bool,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default = "default_true")]
+    strip_id3: bool,
     #[serde(default)]
     recursive: bool,
 }
@@ -798,6 +804,7 @@ async fn put_tags_batch(
                 sidecar: body.sidecar,
                 rename: body.rename,
                 dry_run: body.dry_run,
+                strip_id3: body.strip_id3,
             };
             match mtw_core::tags::write(&abs, &req, &action) {
                 Ok(r) => {
@@ -868,6 +875,7 @@ async fn put_tags_batch(
             sidecar: body.sidecar,
             rename: body.rename,
             dry_run: body.dry_run,
+            strip_id3: body.strip_id3,
         },
         st.data_dir.join("covers"),
     );

@@ -264,6 +264,9 @@ pub struct WriteRequest {
     pub sidecar: Sidecar,
     pub rename: bool,
     pub dry_run: bool,
+    /// FLAC 开头那段非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过去再剥掉（docs/api.md §7.4 规则 7）。
+    /// 默认开 —— 不剥的话刚写完的 Vorbis 标签和旧 ID3 会互相矛盾。
+    pub strip_id3: bool,
 }
 
 impl Default for WriteRequest {
@@ -274,6 +277,7 @@ impl Default for WriteRequest {
             sidecar: Sidecar::default(),
             rename: false,
             dry_run: false,
+            strip_id3: true,
         }
     }
 }

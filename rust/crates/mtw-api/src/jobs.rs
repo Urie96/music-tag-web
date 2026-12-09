@@ -183,6 +183,7 @@ pub struct BatchSpec {
     pub sidecar: mtw_core::model::Sidecar,
     pub rename: bool,
     pub dry_run: bool,
+    pub strip_id3: bool,
 }
 
 pub fn spawn_batch(
@@ -245,6 +246,7 @@ pub fn spawn_batch(
                                 sidecar: spec.sidecar,
                                 rename: spec.rename,
                                 dry_run: spec.dry_run,
+                                strip_id3: spec.strip_id3,
                             };
                             match mtw_core::tags::write(&abs, &req, &cover) {
                                 Ok(r) => {

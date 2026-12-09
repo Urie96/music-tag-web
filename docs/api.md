@@ -446,7 +446,8 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
   "cover": { "kind": "upload", "id": "u_7f3a2b" },
   "sidecar": { "lrc": false, "cover": false },
   "rename": false,
-  "dry_run": false
+  "dry_run": false,
+  "strip_id3": true
 }
 ```
 
@@ -458,6 +459,7 @@ job_item(id INTEGER PRIMARY KEY, job_id TEXT, path TEXT, state TEXT, source TEXT
 | `sidecar.cover` | `false` | 在文件旁写 `cover-<album>.<ext>`；`album` 中的 `/\:*?"<>|` 替换为 `_`；已存在则不覆盖（`warnings` 说明） |
 | `rename` | `false` | 是否按 `patch.filename`/模板重命名（见 §4） |
 | `dry_run` | `false` | 只校验+返回将要发生的变更，不落盘 |
+| `strip_id3` | `true` | FLAC 开头的非标准 ID3v2 块：写入时把 Vorbis 缺的字段搬过来，然后剥掉整块（§7.4 规则 7） |
 
 响应 200：
 
@@ -1044,6 +1046,8 @@ total = title_score + artist_score + album_score
 3. **`lyrics` 按容器选键**（Id3v2 用 `UnsyncLyrics`→USLT；其余用 `Lyrics`）。`ItemKey::Lyrics` 在 Id3v2 上直接被拒。
 4. **WAV / AIFF 必须显式插入 Id3v2 标签**：WAV 默认主标签是 `RiffInfo`（写不了歌词/多值），AIFF 初始根本没标签。
 5. **APEv2 必须走专用 `ApeTag`**：写多值/封面前提是直接操作 `ApeTag`；封面要手工组装 `"cover.jpg" + \0 + 图片字节` 写入 `Cover Art (Front)`，走通用 `Picture` 转换会丢失（见 D19）。APEv2 没有独立的 `TrackTotal` 键，用 `Track = "1/10"` 形式携带总数。
+6. **非标准歌词帧要迁移**：`TXXX:lyrics`（网易云等 tagger 写的，实际曲库里很常见）不在 lofty 的 `ItemKey` 映射表里，读取时要兜底识别，写 `lyrics` 时连同旧帧一起删掉 —— 否则清空歌词后回退读取会把它「复活」。
+7. **FLAC 开头不许留 ID3v2**：规范里 FLAC 只有 Vorbis comment（Xiph FAQ：FLAC tags 是唯一"必需且保证支持"的标签系统，参考解码器只是容错跳过 ID3）。实际曲库里存在 `<ID3v2.3 …>fLaC` 这种外部工具（网易云那套）写的文件，两套标签会互相矛盾（同一文件两个 album）。`strip_id3` 默认开：写入时先把 Vorbis 缺的字段从 ID3 块搬过来，保存后按 `10 + ID3Size (+footer)` 字节切片剥掉前缀（临时文件 + rename，不动音频数据）。
 
 ### 7.5 实测记录（lofty 0.26.0，本机 ffmpeg 生成素材）
 
@@ -1057,6 +1061,8 @@ total = title_score + artist_score + album_score
 | WAV 默认标签是 `RiffInfo` | 必须插 `Id3v2`；插后歌词/多值/封面均正常 |
 | `ItemKey::Year` 在 Id3v2 / Mp4 返回 `false` | 统一改用 `RecordingDate` |
 | `ItemKey::Lyrics` 在 Id3v2 返回 `false` | 改用 `UnsyncLyrics`（USLT） |
+| `TXXX:lyrics`（网易云等 tagger 的非标准歌词帧）`ItemKey` 查不到 | lofty 把它藏进 `Tag` 的 `companion_tag`（`GlobalOptions::preserve_format_specific_items` 默认开），要走 `Id3v2Tag::from(tag)` 的帧列表才看得到（§7.4 规则 6） |
+| `<ID3v2>fLaC` 结构的 flac：ID3 里 album/歌词与 Vorbis 不一致 | 只认 Vorbis 的工具看不到、优先读 ID3 的工具显示错；剥掉前缀后音频流 MD5 不变（实测 `0555596cae0f6264ff093a08e69d30ed`） |
 | Mp4 封面回读 `pic_type = Other` | ilst 的 `covr` 不存图片类型，属预期 |
 | Id3v2 输出为 **v2.4**（`0400`） | 多值用 `\0` 分隔，符合 v2.4 规范；若目标环境有老播放器，可降级写 v2.3（此时多值拼成 `/`） |
 | 写入后音频流不变、时长/采样率/位深不变 | 纯标签操作，不重新编码 |
